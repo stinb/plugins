@@ -1,0 +1,185 @@
+# This script is designed to run with Understand - CodeCheck
+# Written by Jason Quinn
+# 11-30-26
+
+
+ERR1 = 'Triple-quoted string should use double quote characters'
+ERR2 = 'Use %1 quotes for this string to avoid backslashes'
+ERR3 = 'String should use %1 quotes'
+
+CONSISTENT = 'Consistent within file'
+QUOTE_NAME = {"'": 'single', '"': 'double'}
+OTHER = {"'": '"', '"': "'"}
+
+
+def ids():
+    return ('PEP8_08', 'PYTH_11')
+
+
+def name(id):
+    return {
+        'PEP8_08': 'Published Standards/PEP 8/String Quotes',
+        'PYTH_11': 'All Checks/Language Specific/Python/Styling/String Quotes',
+    }[id]
+
+
+def tags(id):
+    return {
+        'PEP8_08': [
+            'Language: Python',
+            'Standard: PEP 8',
+            'Styling',
+        ],
+        'PYTH_11': [
+            'Language: Python',
+            'Styling',
+        ],
+    }.get(id)
+
+
+def detailed_description(id):
+    desc = {
+        'PEP8_08': '''\
+<p><b>String Quotes</b></p>
+<p>In Python, single-quoted strings and double-quoted strings are the
+same. This PEP does not make a recommendation for this. Pick a rule
+and stick to it. When a string contains single or double quote
+characters, however, use the other one to avoid backslashes in the
+string. It improves readability.</p>
+<p>For triple-quoted strings, always use double quote characters to be
+consistent with the docstring convention in PEP 257.</p>
+<p>Reference: <i>https://peps.python.org/pep-0008/#string-quotes</i></p>
+
+<p><b>Developer's Notes</b></p>
+<p>This check flags three things:</p>
+<ul>
+<li>A triple-quoted string that uses <code>\'\'\'</code> instead of
+<code>"""</code>. A string whose text contains <code>"""</code> or ends
+with <code>"</code> is not flagged, since it could not use
+<code>"""</code> without a backslash.</li>
+<li>A string that escapes its own quote character, such as
+<code>'don\\'t'</code>, when it contains none of the other quote
+character and so could use it instead. Raw strings are not flagged,
+because removing the backslash would change their value.</li>
+<li>A string that does not use the chosen quote character. The
+"Quote character" option picks it: "Single", "Double", or "Consistent
+within file" (the default), which uses whichever quote character most
+strings in the file use, the first one on a tie. A string that
+contains the chosen quote character is not flagged.</li>
+</ul>
+<p>String prefixes (<code>r</code>, <code>b</code>, <code>u</code>,
+<code>f</code> and their combinations) are allowed. An f-string that
+reuses its own quote character inside a replacement field, which
+Python 3.12 allows, is checked piece by piece.</p>
+''',
+    }
+
+    desc['PYTH_11'] = desc['PEP8_08']
+
+    return desc[id]
+
+
+def define_options(check):
+    check.options().choice('style', 'Quote character',
+                           [CONSISTENT, 'Single', 'Double'], CONSISTENT)
+
+
+def test_entity(file):
+    return True
+
+
+def test_global():
+    return False
+
+
+def test_language(language):
+    return language == 'Python'
+
+
+def _prefix(lex):
+    # The lexer keeps r/b/u prefixes in the string but emits an f or t
+    # prefix, alone or combined with r, as an adjacent identifier.
+    prev = lex.previous()
+    if (prev and prev.token() == 'Identifier'
+            and prev.line_end() == lex.line_begin()
+            and prev.column_begin() + len(prev.text()) == lex.column_begin()
+            and all(c in 'rRfFtT' for c in prev.text())):
+        return prev.text(), prev.column_begin()
+    return '', lex.column_begin()
+
+
+def _parse(lex):
+    # Return (column, prefix, quote, triple, body) for a string lexeme.
+    text = lex.text()
+    i = 0
+    while i < len(text) and text[i] not in ('"', "'"):
+        i += 1
+    if i == len(text):
+        return None
+    prefix, col = _prefix(lex)
+    prefix += text[:i]
+    quote = text[i]
+    triple = text.startswith(quote * 3, i) and len(text) >= i + 6
+    n = 3 if triple else 1
+    end = len(text) - n if text.endswith(quote * n) else len(text)
+    return col, prefix, quote, triple, text[i + n:max(end, i + n)]
+
+
+def _escaped_quote(body, quote):
+    i = 0
+    while i < len(body) - 1:
+        if body[i] == '\\':
+            if body[i + 1] == quote:
+                return True
+            i += 2
+        else:
+            i += 1
+    return False
+
+
+def check(check, file):
+    lexer = file.lexer(lookup_ents=False)
+    if not lexer:
+        return
+
+    strings = []
+    lex = lexer.first()
+    while lex:
+        if lex.token() == 'String':
+            parsed = _parse(lex)
+            if parsed:
+                strings.append((lex.line_begin(),) + parsed)
+        lex = lex.next()
+
+    style = check.options().lookup('style')
+    if style == 'Single':
+        preferred = "'"
+    elif style == 'Double':
+        preferred = '"'
+    else:
+        counts = {"'": 0, '"': 0}
+        first = None
+        for _, _, _, quote, triple, body in strings:
+            if not triple and "'" not in body and '"' not in body:
+                counts[quote] += 1
+                if first is None:
+                    first = quote
+        if counts["'"] > counts['"']:
+            preferred = "'"
+        elif counts['"'] > counts["'"]:
+            preferred = '"'
+        else:
+            preferred = first
+
+    for line, col, prefix, quote, triple, body in strings:
+        if triple:
+            if quote == "'" and '"""' not in body and not body.endswith('"'):
+                check.violation(None, file, line, col, ERR1)
+            continue
+
+        other = OTHER[quote]
+        if ('r' not in prefix.lower() and other not in body
+                and _escaped_quote(body, quote)):
+            check.violation(None, file, line, col, ERR2, QUOTE_NAME[other])
+        elif preferred and quote != preferred and preferred not in body:
+            check.violation(None, file, line, col, ERR3, QUOTE_NAME[preferred])
