@@ -55,6 +55,14 @@ Check out the [Git Coupling](und://plugin/ireport/Git%20Coupling) interactive re
 
 A related concept, cohesion, measures how commits cross architectures. Check out the [Git Cohesion](und://plugin/metric/GitCohesion) metric for details.
 
+## Submodules and the Root Repository
+
+The root repository is the Git repository that holds the project, usually found in the project's folder. A submodule inside it has its own history, which can be much larger than the root repository's. A submodule that tracks a large third-party project brings in every commit and author from that project, which can drown out the history of the project itself.
+
+Each Git metric has a Root Repository version, such as [Commits (Root Repository)](und://plugin/metric/GitRootRepoCommits), and the architectures, graphs, and interactive reports have a "Use Root Repository Commits" option. These use only the root repository's commits. A commit that updates a submodule counts as one commit, by whoever made the update and on the date it was made, and it changes every project file that changed in the submodule between the old and new submodule commits. So a submodule's files are owned by the people who maintain the submodule for the project, and they are coupled with the root repository files that changed alongside each update.
+
+Projects without submodules get the same results either way.
+
 
 ## References
 

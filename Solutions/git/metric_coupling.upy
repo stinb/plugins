@@ -45,7 +45,7 @@ def ids():
 
   For example, CountLineCode is a metric id.
   """
-  return list(gitMets.keys())
+  return git_util.withRootIds(gitMets.keys())
 
 def name(id):
   """
@@ -53,7 +53,7 @@ def name(id):
 
   For example, CountLineCode -> "Source Lines of Code"
   """
-  return gitMets.get(id,["",""])[0]
+  return git_util.rootName(id, gitMets.get(git_util.baseId(id),["",""])[0])
 
 def description(id):
   """
@@ -61,7 +61,8 @@ def description(id):
 
   For example, CountLineCode -> "Number of lines containing source code"
   """
-  return gitMets.get(id,["",""])[1]
+  base = gitMets.get(git_util.baseId(id),["",""])
+  return git_util.repositoryDescription(id, base[0], base[1])
 
 def tags(id):
   return [
@@ -80,7 +81,7 @@ def is_integer(id):
    If this function it not implemented, it is assumed false, meaning the
    value should be represented as a double/float.
    """
-   return id in ["GitCoupledFiles", "GitStrongCoupledFiles"]
+   return git_util.baseId(id) in ["GitCoupledFiles", "GitStrongCoupledFiles"]
 
 def test_entity(metric, ent):
   """
@@ -117,12 +118,9 @@ def value(metric, ent):
   an entity, architecture, or database depending on which test functions
   returned True.
   """
-  fileToCommits = git_util.gitHashes(metric, metric.db())
-  if ent not in fileToCommits:
-    return None
-
-  commits = set(fileToCommits.get(ent))
-  sum = len(commits)
+  sum, counts = git_util.coupledCommitCounts(metric, ent, git_util.isRootId(metric.id()))
+  if metric.is_aborted():
+    return
   if sum == 0:
     return 0
 
@@ -132,12 +130,7 @@ def value(metric, ent):
   files = 0
   avg = 0
   strong = 0
-  for file, commitList in fileToCommits.items():
-    if metric.is_aborted():
-      return
-    if file == ent:
-      continue
-    c = len(commits.intersection(set(commitList)))
+  for c in counts.values():
     if c > 5 and c > coupling_cutoff:
       files += 1
       avg += c
@@ -146,10 +139,11 @@ def value(metric, ent):
       if c >= cutoff:
         strong += 1
 
-  if metric.id() == "GitCoupledFiles":
+  id = git_util.baseId(metric.id())
+  if id == "GitCoupledFiles":
     return files
-  if metric.id() == "GitStrongCoupledFiles":
+  if id == "GitStrongCoupledFiles":
     return strong
-  if metric.id() == "GitMaxCoupling":
+  if id == "GitMaxCoupling":
     return max/sum * 100
   return 0 if files == 0 else avg * 100 / files / sum

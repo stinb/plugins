@@ -4,11 +4,7 @@ import os
 import understand
 import subprocess
 
-def runProcessInDbDir(args, db):
-  # The git repository is assumed to be in the same folder as the Understand
-  # project. If this is not True for your project, update the working directory
-  # accordingly.
-  wd = os.path.dirname(db.name())
+def runProcessInDir(args, wd):
   startinfo = None
   if os.name == 'nt':
     startinfo = subprocess.STARTUPINFO()
@@ -18,56 +14,6 @@ def runProcessInDbDir(args, db):
   except Exception as e:
     return None, None # no repository ?
   return out.stdout, wd
-
-def fileToListFromLog(format, db):
-  gitlog, wd = runProcessInDbDir(["git", "log", "--format=#"+format, "--name-only"], db)
-  if not gitlog:
-    return dict()
-
-  pathToFile = dict()
-  wd = wd.replace('\\','/')
-  if not wd.endswith('/'):
-    wd += '/'
-  for file in db.ents("file ~unknown ~unresolved"):
-    path = file.longname()
-    path = path.replace('\\','/')
-    if path.startswith(wd):
-      path = path[len(wd):]
-    pathToFile[path] = file
-
-  cur = ""
-  fileToList = dict()
-  for line in gitlog.splitlines():
-    line = line.strip()
-    if line.startswith("#"):
-      cur = line[1:]
-    elif line:
-      line = line.replace('\\','/')
-      file = pathToFile.get(line)
-      if file:
-        fileToList.setdefault(file,[]).append(cur)
-  return fileToList
-
-def listFromLog(db, target, format):
-  path = ""
-  if isinstance(target, understand.Db):
-    path = "."
-  elif isinstance(target, understand.Arch):
-    # This assumes that the root of the directory structure architecture is
-    # at the same location as the Understand project. If the Understand project
-    # is not at the root of directory structure, this line must be updated
-    if target.name() == "Directory Structure":
-      path = "."
-    else:
-      path = '/'.join(target.longname().split('/')[1:])
-  else: # entity, must be file
-    path = target.longname()
-
-  gitlog, wd = runProcessInDbDir(["git", "log", "--format="+format, "--", path], db)
-  if not gitlog:
-    return None
-
-  return gitlog.splitlines()
 
 def fileToListFromCache(plugin, und_cache, db, key):
   fileToList = dict()
@@ -79,53 +25,87 @@ def fileToListFromCache(plugin, und_cache, db, key):
       fileToList[file] = keyList
   return fileToList
 
-def fileToListFromPlugin(plugin, db, cacheKey, logKey):
-  if hasCache(plugin):
-    return fileToListFromCache(plugin, plugin.cache("Git"), db, cacheKey)
-  return fileToListFromLog(logKey, db)
+ROOT_OPTION_TEXT = "Use Root Repository Commits"
 
-def gitAuthors(plugin, db):
-  return fileToListFromPlugin(plugin, db, "authors", "%an")
+def defineRootOption(options):
+  """
+  Add the option to use the root repository's commits, where a commit that
+  updates a submodule counts as one commit that changed the submodule's files.
+  """
+  options.checkbox("root", ROOT_OPTION_TEXT, False)
 
-def gitHashes(plugin, db):
-  return fileToListFromPlugin(plugin, db, "commits", "%H")
+def useRoot(plugin):
+  return bool(plugin.options().lookup("root"))
 
-def gitIsoDates(plugin, db):
-  return fileToListFromPlugin(plugin, db, "dates", "%aI")
+ROOT_ID_PREFIX = "GitRootRepo"
 
-def hasGit(plugin,db=None):
-  # If the built-in Git cache has content, then the repository for the project
-  # was found
-  if hasCache(plugin):
-    return True
+def withRootIds(ids):
+  """
+  Return the metric ids followed by their root repository versions.
+  """
+  return list(ids) + [rootId(id) for id in ids]
 
-  # This assumes that the git repository, if it exists, is in the same location
-  # as the Understand project. If that is not true for your repository, you
-  # would need to update this code.
-  if db is None and hasattr(plugin,"db"):
-    db = plugin.db()
-  if db is not None:
-    path = os.path.join(os.path.dirname(db.name()), ".git")
-    return os.path.exists(path)
-  return False
+def rootId(id):
+  # GitCommits -> GitRootRepoCommits
+  return ROOT_ID_PREFIX + id[len("Git"):]
 
-def hasCache(plugin):
+def isRootId(id):
+  return id.startswith(ROOT_ID_PREFIX)
+
+def baseId(id):
+  return "Git" + id[len(ROOT_ID_PREFIX):] if isRootId(id) else id
+
+def rootName(id, name):
+  return name + " (Root Repository)" if isRootId(id) else name
+
+def repositoryDescription(id, baseName, description):
+  """
+  Add a paragraph saying which repository the commits are relative to, with a
+  link to the other version of the metric. It goes before the "See also"
+  paragraph if there is one.
+  """
+  link = '<a href="und://plugin/metric/{}">{}</a>'
+  if isRootId(id):
+    paragraph = ("<p>Commits are relative to the root repository, so files in "
+      "submodules count as changed when an update of the submodule in the root "
+      "repository changes them. For commits relative to each file's own "
+      "repository, use " + link.format(baseId(id), baseName) + ".</p>\n")
+  else:
+    paragraph = ("<p>Commits are relative to each file's own repository. For "
+      "commits relative to the root repository, where files in submodules count "
+      "as changed when the root repository updates the submodule, use "
+      + link.format(rootId(id), rootName(rootId(id), baseName)) + ".</p>\n")
+
+  seeAlso = description.rfind("<p>See also")
+  if seeAlso == -1:
+    return description + "\n" + paragraph
+  return description[:seeAlso] + paragraph + description[seeAlso:]
+
+def rootDrawOptions(plugin):
+  # Graph option strings name options by their text
+  return ROOT_OPTION_TEXT + "=on" if useRoot(plugin) else ""
+
+def cacheKeyFor(key, root):
+  # The cache's keys for root repository commits start with "top"
+  return "top" + key if root else key
+
+def fileToListFromPlugin(plugin, db, cacheKey, root=False):
+  if not hasGit(plugin):
+    return dict()
+  return fileToListFromCache(plugin, plugin.cache("Git"), db, cacheKeyFor(cacheKey, root))
+
+def gitAuthors(plugin, db, root=False):
+  return fileToListFromPlugin(plugin, db, "authors", root)
+
+def gitHashes(plugin, db, root=False):
+  return fileToListFromPlugin(plugin, db, "commits", root)
+
+def gitIsoDates(plugin, db, root=False):
+  return fileToListFromPlugin(plugin, db, "dates", root)
+
+def hasGit(plugin):
+  # The Git cache is empty if the project's repository wasn't found
   return hasattr(plugin, "cache") and plugin.cache("Git") and not plugin.cache("Git").is_empty()
-
-def buildCache(plugin):
-  """
-  Build the Git cache using the plugin's cancel. Call this before computing
-  Git metrics through ent.metric(), which can't be canceled while the cache
-  builds. Returns False if the plugin was aborted.
-  """
-  if hasCache(plugin):
-    files = plugin.db().ents("file ~unknown ~unresolved")
-    if files:
-      plugin.cache("Git").value(key="commits", ent=files[0])
-  return not plugin.is_aborted()
-
-def archHasGit(plugin, arch):
-  return hasCache(plugin) or ((arch.longname().startswith("Directory Structure/") or arch.name() == "Directory Structure") and hasGit(plugin))
 
 def targetToFileList(target):
   files = []
@@ -140,68 +120,53 @@ def targetToFileList(target):
       files.append(target)
   return files
 
-def targetAuthorCounts(plugin, target):
+def targetAuthorCounts(plugin, target, root=False):
   """
   Return a dictionary from author name to counts and the total number of commits
   """
   authors = dict()
-  sum = 0
-  if hasCache(plugin):
-    und_cache = plugin.cache("Git")
-    commits = set()
-    for file in targetToFileList(target):
-      fileCommits = und_cache.value(key="commits", ent=file, value=[])
-      fileAuthors = und_cache.value(key="authors", ent=file, value=[])
-      if plugin.is_aborted():
-        return dict(), 0
-      for commit, author in zip(fileCommits, fileAuthors):
-        if commit not in commits:
-          commits.add(commit)
-          authors[author] = authors.get(author, 0) + 1
-    sum = len(commits)
-  else:
-    authorList = listFromLog(plugin.db(), target, "%an")
-    if authorList:
-      for author in authorList:
-        authors[author] = authors.get(author,0) + 1
-      sum = len(authorList)
-  return authors, sum
+  if not hasGit(plugin):
+    return authors, 0
+  und_cache = plugin.cache("Git")
+  commits = set()
+  for file in targetToFileList(target):
+    fileCommits = und_cache.value(key=cacheKeyFor("commits", root), ent=file, value=[])
+    fileAuthors = und_cache.value(key=cacheKeyFor("authors", root), ent=file, value=[])
+    if plugin.is_aborted():
+      return dict(), 0
+    for commit, author in zip(fileCommits, fileAuthors):
+      if commit not in commits:
+        commits.add(commit)
+        authors[author] = authors.get(author, 0) + 1
+  return authors, len(commits)
 
-def cache_vals(cacheKey, und_cache, file):
+def cache_vals(cacheKey, und_cache, file, root=False):
   if isinstance(cacheKey, str):
-    return und_cache.value(key=cacheKey, ent=file, value=[])
+    return und_cache.value(key=cacheKeyFor(cacheKey, root), ent=file, value=[])
   lists = []
   for key in cacheKey:
-    lists.append(und_cache.value(key=key, ent=file, value=[]))
+    lists.append(und_cache.value(key=cacheKeyFor(key, root), ent=file, value=[]))
   return tuple(zip(*lists))
 
-def targetGitValues(plugin, target, cacheKey, logKey):
+def targetGitValues(plugin, target, cacheKey, root=False):
   """
-  If a cache is available and there are multiple files, return a set of values.
-  Otherwise, return the list of values.
+  If there are multiple files, return a set of values. Otherwise, return the
+  list of values.
   """
-  if hasCache(plugin):
-    und_cache = plugin.cache("Git")
-    files = targetToFileList(target)
-    if len(files) == 1:
-      return cache_vals(cacheKey, und_cache, files[0])
+  if not hasGit(plugin):
+    return []
+  und_cache = plugin.cache("Git")
+  files = targetToFileList(target)
+  if len(files) == 1:
+    return cache_vals(cacheKey, und_cache, files[0], root)
 
-    values = set()
-    for file in files:
-      if plugin.is_aborted():
-        return set()
-      for val in cache_vals(cacheKey, und_cache, file):
-        values.add(val)
-    return values
-  else:
-    if isinstance(logKey, str):
-      return listFromLog(plugin.db(), target, logKey)
-    lists = []
-    for key in logKey:
-      sublist = listFromLog(plugin.db(), target, key)
-      if sublist:
-        lists.append(sublist)
-    return tuple(zip(*lists))
+  values = set()
+  for file in files:
+    if plugin.is_aborted():
+      return set()
+    for val in cache_vals(cacheKey, und_cache, file, root):
+      values.add(val)
+  return values
 
 def kindstringHasGit(plugin, entkindstr):
   if not hasGit(plugin):
@@ -213,11 +178,36 @@ def kindstringHasGit(plugin, entkindstr):
     test_kinds = set(understand.Kind.list_entity(entkindstr))
     return len(my_kinds.intersection(test_kinds)) > 0
 
-  # Git repository was found, so git metrics are available
   return True
 
+def coupledCommitCounts(plugin, file, root=False):
+  """
+  Return the number of commits that changed file, and a dictionary from each
+  other file to the number of those commits that also changed it. Requires the
+  Git cache. With root, the commits are the root repository's, and a commit
+  that updated a submodule includes the files it changed in the submodule.
+  """
+  cache = plugin.cache("Git")
+  commits = set(cache.value(ent=file, key=cacheKeyFor("commits", root), value=[]))
+  filesKey = commitFilesKey(root)
+  counts = dict()
+  for commit in commits:
+    if plugin.is_aborted():
+      return 0, dict()
+    for other in cache.value(key=filesKey + commit, value=[]):
+      if other != file:
+        counts[other] = counts.get(other, 0) + 1
+  return len(commits), counts
+
+def commitFilesKey(root):
+  # Files changed in the commit's own repository, or with root, also the files
+  # a root repository commit changed in submodules
+  return "files:" if root else "directfiles:"
+
 def daysSinceModifiedLineDict(file, db):
-  blame, wd = runProcessInDbDir(["git", "blame", "-p", file.longname()], db)
+  # Run from the file's folder so git finds the repository that holds the
+  # file, including a submodule
+  blame, wd = runProcessInDir(["git", "blame", "-p", file.longname()], os.path.dirname(file.longname()))
   if not blame:
     return dict()
 

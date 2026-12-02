@@ -8,7 +8,7 @@ def ids():
 
   For example, CountLineCode is a metric id.
   """
-  return ["GitCohesion"]
+  return git_util.withRootIds(["GitCohesion"])
 
 def name(id):
   """
@@ -16,7 +16,7 @@ def name(id):
 
   For example, CountLineCode -> "Source Lines of Code"
   """
-  return "Git Cohesion"
+  return git_util.rootName(id, "Git Cohesion")
 
 def description(id):
   """
@@ -24,7 +24,7 @@ def description(id):
 
   For example, CountLineCode -> "Number of lines containing source code"
   """
-  return """<p>The percentage of commits that are cohesive.</p>
+  return git_util.repositoryDescription(id, "Git Cohesion", """<p>The percentage of commits that are cohesive.</p>
 
   <p>A cohesive commit is a commit whose changed files are all in the same
   architecture. A non-cohesive commit changes files across architectures.
@@ -89,7 +89,7 @@ def description(id):
   <a href="und://plugin/metric/GitCoupledFiles">Git Coupled Files</a>
   and <a href="und://plugin/metric/GitStrongCoupledFiles">Git Strongly Coupled Files</a>
   .</p>
-  """
+  """)
 
 def tags(id):
   return [
@@ -104,7 +104,7 @@ def test_architecture(metric, arch):
   """
   Optional, return True if metric can be calculated for the given architecture.
   """
-  return git_util.archHasGit(metric,arch)
+  return git_util.hasGit(metric)
 
 def value(metric, arch):
   """
@@ -127,14 +127,19 @@ def value(metric, arch):
     for ent in arch.ents(True):
       fileToArch[ent] = arch
 
-  commitToArchs = dict()
-  fileToHashList = git_util.gitHashes(metric, metric.db())
-  for file, commitList in fileToHashList.items():
-    if metric.is_aborted():
-      return
-    fileArch = fileToArch.get(file)
-    for commit in commitList:
-      commitToArchs.setdefault(commit,set()).add(fileArch)
+  if git_util.isRootId(metric.id()):
+    commitToArchs = rootCommitToArchs(metric, arch, fileToArch)
+  else:
+    commitToArchs = dict()
+    fileToHashList = git_util.gitHashes(metric, metric.db())
+    for file, commitList in fileToHashList.items():
+      if metric.is_aborted():
+        return
+      fileArch = fileToArch.get(file)
+      for commit in commitList:
+        commitToArchs.setdefault(commit,set()).add(fileArch)
+  if metric.is_aborted():
+    return
 
   total = 0
   cohesive = 0
@@ -151,3 +156,22 @@ def value(metric, arch):
           cohesive += 1
 
   return 0 if total < 1 else cohesive / total * 100
+
+def rootCommitToArchs(metric, arch, fileToArch):
+  # Each root repository commit, with the files it changed in submodules
+  cache = metric.cache("Git")
+  if arch.parent() is None:
+    commits = cache.value(key="topcommits", value=[])
+  else:
+    commits = set()
+    for ent in fileToArch.keys():
+      commits.update(cache.value(ent=ent, key="topcommits", value=[]))
+
+  commitToArchs = dict()
+  for commit in commits:
+    if metric.is_aborted():
+      break
+    archs = {fileToArch.get(file) for file in cache.value(key="files:" + commit, value=[])}
+    if archs: # skip submodule updates that changed no project files
+      commitToArchs[commit] = archs
+  return commitToArchs
