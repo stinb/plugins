@@ -1053,7 +1053,7 @@ def is_directly_interrupt_protected(disable_fns: set[Ent], enable_fns: set[Ent],
     # Get all interrupt disables and interrupt enables in this function
     disable_refs: list[Ref] = []
     enable_refs: list[Ref] = []
-    for call in fn_with_ref.refs(FN_REF_KIND):
+    for call in lock_call_refs(fn_with_ref, FN_REF_KIND, disable_fns | enable_fns):
         called = call.ent()
         if called in disable_fns:
             disable_refs.append(call)
@@ -1103,6 +1103,12 @@ def is_directly_interrupt_protected(disable_fns: set[Ent], enable_fns: set[Ent],
                 stack.append(child)
 
     return False
+
+
+# Disable/enable pairs can be macros, which are used rather than called
+def lock_call_refs(fn: Ent, ref_kinds: str, lock_ents) -> list[Ref]:
+    return fn.refs(ref_kinds) + [ref for ref in fn.refs('c use ~inactive', 'macro')
+                                 if ref.ent() in lock_ents]
 
 
 def ref_to_node(nodes: list[CFNode], ref: Ref) -> CFNode | None:
@@ -1280,7 +1286,7 @@ def locks_held_at_ref_locally(fn: Ent, ref: Ref,
 
     acquires: list = []
     releases: list = []
-    for call in fn.refs(FN_REF_KIND):
+    for call in lock_call_refs(fn, FN_REF_KIND, pair_id_map):
         callee = call.ent()
         if callee not in pair_id_map:
             continue
@@ -1540,7 +1546,7 @@ class _FnLockOps:
         self.ops = [[] for _ in self.nodes]
         self.start = index.get(cfg.start(), 0)
 
-        for call in sorted(fn.refs(LOCK_WALK_REF_KIND), key=refComparator):
+        for call in sorted(lock_call_refs(fn, LOCK_WALK_REF_KIND, pair_id_map), key=refComparator):
             node = ref_to_node(self.nodes, call)
             if not node:
                 continue
