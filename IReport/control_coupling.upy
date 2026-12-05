@@ -5,17 +5,29 @@
 # is made to drive/control another component), or both. Mirrors Section 6.2
 # of the ETI / DO-178C control coupling report format (issue #4876).
 #
-# Columns: Module | Function Under Analysis | Consume | Produce |
-#          Decision Point | SVCPs (left blank for the analyst)
+# Columns: Module | Function Under Analysis | Called Module |
+#          Called Function | Call Type | Pointer Name | Consume | Produce |
+#          Decision Point
 #
 # Scoping:
-#   - One row per function call made within the function under analysis.
+#   - Only C and C++ functions are analyzed; functions in other languages of
+#     a mixed project (Python, Web, ...) are skipped.
+#   - One row per function call made within the function under analysis,
+#     including indirect calls through function pointers (typedef'd or not)
+#     and calls made through macros (classified by the macro invocation).
+#     Calls to library code are excluded: the C++ standard library (std::,
+#     __gnu_cxx::), and any function Understand marks as library code
+#     (ent.library() == "standard": C library, compiler builtins, external
+#     third-party libraries) that has no definition in the project.
 #   - A call is Consume when its return value is used: assigned, tested in a
 #     condition, passed as an argument, returned, or otherwise part of a
 #     larger expression.
 #   - A call is Produce when it is invoked for effect: its return value is
-#     discarded, or the callee has no return value or visible side effects
-#     (writes to globals/statics/members or through pointers).
+#     discarded, or the callee has no return value or visible side effects:
+#     it, or any function it calls (directly or through a function pointer),
+#     writes globals/statics, members of non-local objects, or through
+#     pointers. Writes to locals, including members of local structs and
+#     unions, are not side effects.
 #   - A single call can be both Consume and Produce.
 #   - Decision Point is populated when the call appears inside the condition
 #     of an if/while/for/do-while/switch or a ternary expression.
@@ -52,20 +64,46 @@ def description():
     <ul>
       <li><b>Module</b> &ndash; source file containing the function under analysis</li>
       <li><b>Function Under Analysis</b> &ndash; the function making the call(s)</li>
+      <li><b>Called Module</b> &ndash; source file defining the called function
+        (or declaring it, when it is not defined in the project)</li>
+      <li><b>Called Function</b> &ndash; the function being called. For an
+        indirect call, each function the pointer may point to gets its own
+        row; Unresolved when no target is known</li>
+      <li><b>Call Type</b> &ndash; Direct, or Indirect for a call through a
+        function pointer</li>
+      <li><b>Pointer Name</b> &ndash; the function pointer used by an indirect
+        call; N/A for direct calls</li>
       <li><b>Consume</b> &ndash; called function whose return value/output is
         used by the function under analysis (N/A if not applicable)</li>
       <li><b>Produce</b> &ndash; called function that the function under
         analysis drives/controls (N/A if not applicable)</li>
       <li><b>Decision Point</b> &ndash; the condition/loop expression if the
         call appears inside a conditional or loop guard; otherwise N/A</li>
-      <li><b>SVCPs</b> &ndash; Software Verification and Certification Points,
-        left blank for the analyst to fill in</li>
     </ul>
+    <p>Only C and C++ functions are analyzed; in a project that mixes
+    languages, functions written in other languages (Python, Web, ...) are
+    skipped.</p>
+    <p>Calls to library code are excluded: the C++ standard library
+    (namespace <code>std</code>), and functions Understand identifies as
+    library code (C standard library, compiler builtins, external third-party
+    libraries) that are not defined in the project. Project functions that
+    share a standard name, such as a project's own <code>memcpy</code>, are
+    kept.</p>
+    <p>Indirect calls through function pointers are included; the Consume or
+    Produce cell shows the call as written, e.g. <code>f(x)</code>.</p>
+    <p>Calls made through a macro are included: the Consume or Produce cell
+    shows the macro invocation as written, e.g.
+    <code>LOG_ERROR(r, "failed")</code>, and Called Function shows the
+    function the macro calls. The call is classified by how the macro
+    invocation is used, not by how the call is used inside the macro.</p>
     <p>A single call can appear as both Consume and Produce when the return
     value is used and the call also controls another component. Calls whose
     value is discarded are always Produce. Calls whose value is used are also
-    Produce when the callee returns nothing or has visible side effects
-    (writes to globals, statics, members, or through pointers).</p>
+    Produce when the callee returns nothing or has visible side effects:
+    the callee, or any function it calls directly or through a function
+    pointer, writes globals, statics, members of non-local objects, or
+    through pointers. Writes to local variables, including members of local
+    structs and unions, are not side effects.</p>
   '''
 
 
@@ -99,6 +137,18 @@ def generate(report, db):
       "name" : "Function Under Analysis",
       "filtertype": "string"
      },{
+      "name" : "Called Module",
+      "filtertype": "string"
+     },{
+      "name" : "Called Function",
+      "filtertype": "string"
+     },{
+      "name" : "Call Type",
+      "filtertype": "string"
+     },{
+      "name" : "Pointer Name",
+      "filtertype": "string"
+     },{
       "name" : "Consume",
       "filtertype": "string"
      },{
@@ -107,15 +157,12 @@ def generate(report, db):
      },{
       "name" : "Decision Point",
       "filtertype": "string"
-     },{
-      "name" : "SVCPs",
-      "filtertype": "string"
     }]''')
 
-  funcs = db.ents("function ~unresolved ~unknown, "
-                  "method ~unresolved ~unknown, "
-                  "procedure ~unresolved ~unknown, "
-                  "subroutine ~unresolved ~unknown")
+  # C and C++ functions only: call-site classification relies on C syntax
+  # (';'-terminated statements, parenthesized conditions), so functions in
+  # other languages of a mixed project (Python, Web, ...) are not analyzed.
+  funcs = db.ents("c function ~unresolved ~unknown")
 
   caches = _Caches()
   rows = []
@@ -128,7 +175,7 @@ def generate(report, db):
 
   # Group by Module, then by function under analysis, then by source order.
   rows.sort(key=lambda r: (r["module"].lower(), r["dest"].lower(),
-                           r["line"], r["col"]))
+                           r["line"], r["col"], r["called_fn"].lower()))
 
   for r in rows:
     report.tablecell()
@@ -138,6 +185,28 @@ def generate(report, db):
     report.entity(r["fn"])
     report.print(r["dest"])
     report.entity()
+
+    report.tablecell()
+    report.print(r["called_module"])
+
+    report.tablecell()
+    if r["target"] is not None:
+      report.entity(r["target"])
+      report.print(r["called_fn"])
+      report.entity()
+    else:
+      report.print(r["called_fn"])
+
+    report.tablecell()
+    report.print("Indirect" if r["pointer"] is not None else "Direct")
+
+    report.tablecell()
+    if r["pointer"] is not None:
+      report.entity(r["pointer"])
+      report.print(r["pointer_name"])
+      report.entity()
+    else:
+      report.print("N/A")
 
     report.tablecell()
     if r["consumed"]:
@@ -158,8 +227,6 @@ def generate(report, db):
     report.tablecell()
     report.print(r["decision"] if r["decision"] else "N/A")
 
-    report.tablecell()  # SVCPs: intentionally blank
-
   report.table()
 
 
@@ -169,6 +236,12 @@ class _Caches:
     self.modules = {}   # file id -> module display name
     self.callees = {}   # callee id -> (name, usable)
     self.effects = {}   # callee id -> has visible side effects
+    self.targets = {}   # pointer id -> functions it may point to
+    self.called = {}    # function id -> (module name, signature)
+    self.callby = {}    # function id -> {(file id, line, col)} of its calls
+    self.ent_lexers = {}  # file id -> lexer with entity lookup (or None)
+    self.successors = {}  # function id -> functions it calls
+    self.reach = {}       # function id -> it or a callee writes visible state
 
 
 # A callee that can produce a row must be callable and have an
@@ -201,7 +274,8 @@ def _rows_for_function(fn, caches):
     if info is None:
       cname = callee.name()
       info = (cname,
-              bool(_IDENT_RE.fullmatch(cname)) and _is_callable(callee))
+              bool(_IDENT_RE.fullmatch(cname)) and _is_callable(callee)
+              and not _is_library_function(callee))
       caches.callees[cid] = info
     cname, usable = info
     if not usable:
@@ -231,29 +305,171 @@ def _rows_for_function(fn, caches):
 
     site = _analyze_call_site(cur_lexer, line, col, cname)
     if site is None:
+      # A call made inside a macro expansion is recorded at the macro name,
+      # e.g. 'ap_log_rerror(...)' expanding to 'ap_log_rerror_(...)':
+      # classify the macro invocation as written in the source.
+      macro_name = _macro_name_at(cur_file, line, col, caches)
+      if macro_name is not None:
+        site = _analyze_call_site(cur_lexer, line, col, macro_name)
+    if site is None:
       continue
     call_text, consumed, decision = site
 
-    # A discarded call is inherently made for effect. A consumed call also
-    # produces when the callee returns nothing or has visible side effects.
-    produced = (not consumed) or _callee_has_effects(callee, cid,
-                                                     caches.effects)
+    # A call through a function pointer gets one row per function the
+    # pointer may target, or a single Unresolved row when none is known.
+    if _is_function(callee):
+      pointer = None
+      pointer_name = None
+      targets = [callee]
+    else:
+      pointer = callee
+      pointer_name = str(callee.longname() if callee.kind().check("member")
+                         else cname)
+      all_targets = _pointer_targets(callee, caches)
+      targets = [target for target in all_targets
+                 if not _is_library_function(target)]
+      if all_targets and not targets:
+        continue                    # points only at library functions
+      targets = targets or [None]
 
     if dest is None:
       dest = _signature(fn)
-    rows.append({
-      "module": cur_module,
-      "dest": dest,
-      "fn": fn,
-      "call": call_text,
-      "consumed": consumed,
-      "produced": produced,
-      "decision": decision,
-      "file": cur_file,
-      "line": line,
-      "col": col,
-    })
+    for target in targets:
+      # A discarded call is inherently made for effect. A consumed call also
+      # produces when the callee returns nothing or has visible side
+      # effects. An unresolved pointer is judged by its return type alone.
+      effect_ent = target if target is not None else callee
+      produced = (not consumed) or _callee_has_effects(effect_ent, caches)
+      if target is not None:
+        called_module, called_fn = _called_info(target, caches)
+      else:
+        called_module, called_fn = "N/A", "Unresolved"
+      rows.append({
+        "module": cur_module,
+        "dest": dest,
+        "fn": fn,
+        "called_module": called_module,
+        "called_fn": called_fn,
+        "target": target,
+        "pointer": pointer,
+        "pointer_name": pointer_name,
+        "call": call_text,
+        "consumed": consumed,
+        "produced": produced,
+        "decision": decision,
+        "file": cur_file,
+        "line": line,
+        "col": col,
+      })
   return rows
+
+
+# Top-level namespaces of the C++ standard library: std (which also holds
+# implementation namespaces such as std::__cxx11 and libc++'s std::__1) and
+# libstdc++'s __gnu_cxx (e.g. the iterators returned by std containers).
+_STD_NAMESPACES = {"std", "__gnu_cxx"}
+
+
+def _is_library_function(ent):
+  """True for a function excluded from the report as library code: a C++
+  standard library function (by namespace), or one Understand marks as
+  library code (C standard library, compiler builtins, external third-party
+  libraries) that has no definition in the project. Project functions that
+  share a standard name, such as a kernel's own memcpy, are kept."""
+  top_namespace = str(ent.longname()).split("::", 1)[0]
+  if top_namespace in _STD_NAMESPACES:
+    return True
+  return str(ent.library() or "") == "standard" \
+      and ent.ref("definein") is None
+
+
+def _macro_name_at(file_ent, line, col, caches):
+  """The name of the macro invoked at (line, col), or None when the token
+  there is not a macro."""
+  ent_lexer = _get_lexer(file_ent, caches.ent_lexers, lookup_ents=True)
+  if ent_lexer is None:
+    return None
+  try:
+    site_lex = ent_lexer.lexeme(line, col)
+  except Exception:
+    return None
+  if site_lex is None:
+    return None
+  macro_ent = site_lex.ent()
+  if macro_ent is None or not macro_ent.kind().check("macro"):
+    return None
+  return str(site_lex.text())
+
+
+def _is_function(ent):
+  return ent.kind().check("function, method, procedure, subroutine")
+
+
+def _called_info(target, caches):
+  """(module, signature) of a called function. The module is the file that
+  defines it, or the file that declares it when no definition is in the
+  project (e.g. library functions)."""
+  tid = target.id()
+  info = caches.called.get(tid)
+  if info is None:
+    module = "N/A"
+    loc_ref = target.ref("definein") or target.ref("declarein")
+    if loc_ref is not None:
+      loc_file = loc_ref.file()
+      module = str(loc_file.relname() or loc_file.name())
+    info = (module, _signature(target))
+    caches.called[tid] = info
+  return info
+
+
+_MAX_POINTER_DEPTH = 16
+
+
+def _pointer_targets(pointer_ent, caches):
+  """Functions a function pointer may point to, sorted by name. Follows the
+  'Assign FunctionPtr' refs Understand records for every store into the
+  pointer (assignment, initializer, argument binding) back through other
+  pointers and through getter functions that return a function pointer."""
+  pid = pointer_ent.id()
+  if pid in caches.targets:
+    return caches.targets[pid]
+
+  found = {}
+  visited = set()
+  pending = [(pointer_ent, 0)]
+  while pending:
+    holder_ent, depth = pending.pop()
+    if holder_ent.id() in visited or depth > _MAX_POINTER_DEPTH:
+      continue
+    visited.add(holder_ent.id())
+    for assign_ref in holder_ent.refs("assign functionptr"):
+      source_ent = assign_ref.ent()
+      if source_ent is None:
+        continue
+      if _is_function(source_ent) and not _is_call_site(source_ent,
+                                                        assign_ref, caches):
+        found[source_ent.id()] = source_ent     # address of a function taken
+      else:
+        # Another pointer, or a getter called here whose own returned
+        # function pointers are the targets.
+        pending.append((source_ent, depth + 1))
+
+  targets = sorted(found.values(), key=lambda target: str(target.name()))
+  caches.targets[pid] = targets
+  return targets
+
+
+def _is_call_site(function_ent, assign_ref, caches):
+  """True when the store recorded by assign_ref is the result of calling
+  function_ent (a getter), not the function's own address."""
+  fid = function_ent.id()
+  sites = caches.callby.get(fid)
+  if sites is None:
+    sites = {(callby_ref.file().id(), callby_ref.line(), callby_ref.column())
+             for callby_ref in function_ent.refs("callby")}
+    caches.callby[fid] = sites
+  return (assign_ref.file().id(), assign_ref.line(),
+          assign_ref.column()) in sites
 
 
 def _analyze_call_site(lexer, line, col, callee_name):
@@ -270,32 +486,155 @@ def _analyze_call_site(lexer, line, col, callee_name):
   # Collect the statement's tokens once; all classification below works on
   # the list. ci is the index of the callee name token.
   stmt, ci = _statement_tokens(lex)
-  close = _call_close(stmt, ci)
+  stmt, ci = _strip_control_heads(stmt, ci)
+  # A call in the init/increment clause of 'for (a; b; c)', the init clause
+  # of 'if (init; cond)', or the range of 'for (x : range)' is classified as
+  # an ordinary statement of that clause; only the condition clause is a
+  # decision. The range expression's value is always used.
+  range_value = False
+  clause = _header_clause(stmt, ci)
+  if clause is not None:
+    clause_begin, clause_end, clause_role = clause
+    if clause_role != "condition":
+      stmt = stmt[clause_begin:clause_end]
+      ci -= clause_begin
+      range_value = clause_role == "range"
+  # Explicit dereference of a function pointer, '(*fp)(args)': the call
+  # expression starts at the '(' before '*' and its argument list follows
+  # the ')' after the name.
+  start = ci
+  args_at = ci + 1
+  if ci >= 2 and stmt[ci - 1][0] == "*" and stmt[ci - 2][0] == "(" \
+      and ci + 2 < len(stmt) and stmt[ci + 1][0] == ")" \
+      and stmt[ci + 2][0] == "(":
+    start = ci - 2
+    args_at = ci + 2
+  # Array of function pointers, 'fps[i](args)': skip the subscripts.
+  subscript_end = args_at
+  while subscript_end < len(stmt) and stmt[subscript_end][0] == "[":
+    bracket_close = _match(stmt, subscript_end, "[", "]")
+    if bracket_close is None:
+      break
+    subscript_end = bracket_close + 1
+  if subscript_end != args_at and subscript_end < len(stmt) \
+      and stmt[subscript_end][0] == "(":
+    args_at = subscript_end
+  close = _call_close(stmt, ci, args_at)
 
-  in_guard, decision = _guard_info(stmt, ci)
-  consumed = in_guard or _value_is_used(stmt, ci, close)
+  in_guard, decision = _guard_info(stmt, start)
+  consumed = in_guard or range_value or _value_is_used(stmt, start, close)
   if not in_guard:
-    decision = _ternary_decision(stmt, ci, close)
+    decision = _ternary_decision(stmt, start, close)
     if decision:
       consumed = True
-  return _text_of(stmt, ci, close), consumed, decision
+  return _text_of(stmt, start, close), consumed, decision
+
+
+def _header_clause(stmt, ci):
+  """For a call inside the parentheses of a 'for', 'if' or 'switch' header
+  that has clause separators, return (clause_begin, clause_end, role): the
+  token range of the clause holding the call and its role, 'init',
+  'condition', 'increment' or 'range'. None when the header has no
+  separators (a plain condition) or the call is not in a header."""
+  if len(stmt) < 2 or stmt[1][0] != "(":
+    return None
+  keyword = stmt[0][0].lower()
+  if keyword not in ("for", "if", "switch"):
+    return None
+  head_close = _match(stmt, 1, "(", ")")
+  if head_close is None or not 1 < ci < head_close:
+    return None
+
+  separators = []
+  separator_kinds = set()
+  depth = 0
+  pending_ternaries = 0
+  for i in range(2, head_close):
+    txt = stmt[i][0]
+    if txt in _OPEN:
+      depth += 1
+    elif txt in _CLOSE:
+      depth -= 1
+    elif depth == 0:
+      if txt == "?":
+        pending_ternaries += 1
+      elif txt == ":" and pending_ternaries > 0:
+        pending_ternaries -= 1        # the ':' of a ternary, not a separator
+      elif txt == ";" or (txt == ":" and keyword == "for"):
+        separators.append(i)
+        separator_kinds.add(txt)
+  if not separators or len(separator_kinds) > 1:
+    return None
+
+  bounds = [1] + separators + [head_close]
+  for clause_index in range(len(bounds) - 1):
+    if bounds[clause_index] < ci < bounds[clause_index + 1]:
+      break
+  else:
+    return None
+  clause_begin = bounds[clause_index] + 1
+  clause_end = bounds[clause_index + 1]
+
+  if ":" in separator_kinds:
+    role = "range" if clause_index == 1 else "init"
+  elif keyword == "for" and len(separators) == 2:
+    role = ("init", "condition", "increment")[clause_index]
+  elif keyword in ("if", "switch") and len(separators) == 1:
+    role = ("init", "condition")[clause_index]
+  else:
+    return None
+  return clause_begin, clause_end, role
+
+
+def _strip_control_heads(stmt, ci):
+  """For a call in the body of a control statement written without braces,
+  e.g. 'if (p) return f();' or 'while (a) if (g()) ...', drop the leading
+  'if/while/for/switch (...)', 'else' and 'do' heads that end before the
+  call, so the statement starts at the body that contains it. A call inside
+  a head's condition keeps that head. Returns (stmt, ci) re-based."""
+  body_begin = 0
+  while body_begin < ci:
+    head_text = stmt[body_begin][0].lower()
+    if head_text in ("else", "do"):
+      body_begin += 1
+      continue
+    if head_text in ("if", "while", "for", "switch") \
+        and body_begin + 1 < len(stmt) and stmt[body_begin + 1][0] == "(":
+      head_close = _match(stmt, body_begin + 1, "(", ")")
+      if head_close is not None and head_close < ci:
+        body_begin = head_close + 1
+        continue
+    break
+  if body_begin == 0:
+    return stmt, ci
+  return stmt[body_begin:], ci - body_begin
 
 
 def _statement_tokens(lex):
   """The statement containing lex as a list of (text, lexeme) tuples
   (comments and whitespace excluded), plus the index of lex in that list.
   Lexemes are kept so _text_of can reconstruct spacing lazily; everything
-  else works on the text alone."""
+  else works on the text alone. Preprocessor directive lines and inactive
+  code are skipped, so '#endif' or '#if X' between two statements is not
+  taken as part of the statement."""
+  directive_lines = {}
   before = []
   scan = lex.previous(True, True)
   count = 0
   while scan is not None and count < _MAX_STMT_TOKENS:
+    count += 1
+    if _is_skipped_lexeme(scan, directive_lines):
+      scan = scan.previous(True, True)
+      continue
     txt = scan.text()
     if txt in _STMT_BOUNDARY:
-      break
+      # A ';' or ':' inside the parentheses of 'for (a; b; c)',
+      # 'for (x : range)' or 'if (init; cond)' does not end the statement.
+      if txt not in (";", ":") \
+          or not _inside_open_paren(scan, directive_lines):
+        break
     before.append((txt, scan))
     scan = scan.previous(True, True)
-    count += 1
   before.reverse()
   # Drop a leading 'else' so 'else if (...)' classifies as an if guard.
   if before and before[0][0].lower() == "else":
@@ -305,16 +644,85 @@ def _statement_tokens(lex):
   ci = len(stmt)
   stmt.append((lex.text(), lex))
 
+  # Parentheses still open at the call: a ';' before they close separates
+  # clauses of a for/if header rather than ending the statement.
+  open_parens = 0
+  for txt, _ in before:
+    if txt == "(":
+      open_parens += 1
+    elif txt == ")" and open_parens > 0:
+      open_parens -= 1
+
   scan = lex.next(True, True)
   count = 0
   while scan is not None and count < _MAX_STMT_TOKENS:
+    count += 1
+    if _is_skipped_lexeme(scan, directive_lines):
+      scan = scan.next(True, True)
+      continue
     txt = scan.text()
     stmt.append((txt, scan))
-    if txt in _TERMINATORS:
+    if txt == "(":
+      open_parens += 1
+    elif txt == ")" and open_parens > 0:
+      open_parens -= 1
+    if txt in _TERMINATORS and not (txt == ";" and open_parens > 0):
       break
     scan = scan.next(True, True)
-    count += 1
   return stmt, ci
+
+
+_MAX_HEADER_SEPARATORS = 2   # 'for (a; b; c)' has at most two before c
+
+
+def _inside_open_paren(separator_lex, directive_lines):
+  """True when the ';' or ':' separator_lex lies inside parentheses that
+  open before it within the same statement: scanning backward, an unmatched
+  '(' appears before any '{' or '}' and within the few separators a for/if
+  header can hold."""
+  depth = 0
+  separators = 0
+  scan = separator_lex.previous(True, True)
+  count = 0
+  while scan is not None and count < _MAX_STMT_TOKENS:
+    count += 1
+    if not _is_skipped_lexeme(scan, directive_lines):
+      txt = scan.text()
+      if txt in ("{", "}"):
+        return False
+      if txt == ")":
+        depth += 1
+      elif txt == "(":
+        depth -= 1
+        if depth < 0:
+          return True
+      elif txt in (";", ":") and depth == 0:
+        separators += 1
+        if separators > _MAX_HEADER_SEPARATORS:
+          return False
+    scan = scan.previous(True, True)
+  return False
+
+
+def _is_skipped_lexeme(lexeme, directive_lines):
+  """True for a lexeme in inactive code or on a preprocessor directive line
+  ('#if X', '#endif', '#define Y ;', ...). directive_lines caches the
+  directive test per line number."""
+  if lexeme.inactive():
+    return True
+  line = lexeme.line_begin()
+  is_directive = directive_lines.get(line)
+  if is_directive is None:
+    # A directive line starts with the '#' Preprocessor token; operands such
+    # as 'X' in '#if X' are ordinary tokens, so test the line's first token.
+    first_lex = lexeme
+    prev_lex = lexeme.previous(True, True)
+    while prev_lex is not None and prev_lex.line_end() == line:
+      first_lex = prev_lex
+      prev_lex = prev_lex.previous(True, True)
+    is_directive = first_lex.token() == "Preprocessor"
+    directive_lines[line] = is_directive
+  return is_directive
 
 
 def _guard_info(stmt, ci):
@@ -388,25 +796,32 @@ def _ternary_decision(stmt, ci, close):
   if q is None:
     return None
 
-  # Decision text runs from after the last top-level assignment operator (or
-  # the statement start) through the '?'.
-  begin = 1 if stmt[0][0].lower() in ("return", "throw") else 0
+  # Decision text is the ternary's condition operand through the '?': scan
+  # back from the call to the nearest token that delimits it, an unmatched
+  # '(' or '[', or a ',', '?', ':', assignment, 'return' or 'throw' at the
+  # same nesting level (only assignment and comma bind looser than '?:').
+  begin = ci
   depth = 0
-  for i in range(begin, q):
+  for i in range(ci - 1, -1, -1):
     txt = stmt[i][0]
-    if txt in _OPEN:
+    if txt in _CLOSE:
       depth += 1
-    elif txt in _CLOSE:
+    elif txt in _OPEN:
+      if depth == 0:
+        break
       depth -= 1
-    elif depth == 0 and txt in _ASSIGN_OPS:
-      begin = i + 1
+    elif depth == 0 and (txt in (",", "?", ":") or txt in _ASSIGN_OPS
+                         or txt.lower() in ("return", "throw")):
+      break
+    begin = i
   return _text_of(stmt, begin, q)
 
 
-def _call_close(stmt, ci):
-  """Index of the token that ends the call expression starting at ci: the
+def _call_close(stmt, ci, args_at):
+  """Index of the token that ends the call expression whose name is at ci
+  and whose argument list (or template args) is expected at args_at: the
   matching close paren of its argument list, or ci for paren-less calls."""
-  n = ci + 1
+  n = args_at
   if n < len(stmt) and stmt[n][0] == "<":
     angle = _match(stmt, n, "<", ">")      # template args: foo<T>(x)
     if angle is not None and angle + 1 < len(stmt) \
@@ -454,40 +869,301 @@ def _text_of(stmt, a, b):
 
 
 def _is_callable(ent):
-  """True for functions and for named function pointers. Filters out the
+  """True for functions and for named function pointers (indirect calls),
+  including pointers declared through a typedef. Filters out the
   object-targeted call refs emitted for member calls on unresolved types."""
-  if ent.kind().check("function, method, procedure, subroutine"):
+  if _is_function(ent):
     return True
-  t = ent.type() or ""
-  return "(*" in t or "(^" in t or "function" in t.lower()
+  return _fn_pointer_type(ent) is not None
 
 
-def _callee_has_effects(callee, cid, cache):
-  """True when calling callee is itself an act of control: it returns nothing
-  or writes state visible outside the call (globals, statics, members, or
-  through pointers/references)."""
-  if cid in cache:
-    return cache[cid]
+def _is_fn_pointer_text(type_text):
+  return "(*" in type_text or "(^" in type_text \
+      or "function" in type_text.lower()
 
-  result = False
-  rtype = callee.type()
-  if rtype is None or rtype.strip().lower() in ("", "void"):
+
+# A function type (not a pointer): 'int (conn_rec *, void *)',
+# 'conn_rec *(apr_pool_t *, server_rec *)'. Group 1 is the return type,
+# group 2 the parameter list.
+_FN_TYPE_RE = re.compile(r"^([^()]*[^()\s])\s*\((.*)\)\s*$")
+# A type text ending in exactly one pointer declarator: 'hook_t *'.
+_SINGLE_POINTER_RE = re.compile(r"(^|[^*\s])\s*\*\s*$")
+_TYPE_QUALIFIER_RE = re.compile(r"\b(const|volatile|struct|union|enum)\b|[*&\s]")
+
+
+def _fn_pointer_type(ent):
+  """The function-pointer type text of ent, following typedef chains, or
+  None if ent is not a function pointer. Handles pointer typedefs
+  ('fn_a' -> 'float32_t (*)(uint16_t)') and pointers to function-type
+  typedefs ('hook_t *' where 'typedef int hook_t(conn_rec *)'), for which
+  the normalized text 'int (*)(conn_rec *)' is returned. A parameter whose
+  type is a function-type typedef is a pointer too (C adjusts it)."""
+  type_text = str(ent.type() or "")
+  if _is_fn_pointer_text(type_text):
+    return type_text
+
+  holder_ent = ent
+  holder_text = type_text
+  visited = set()
+  while holder_ent is not None and holder_ent.id() not in visited:
+    visited.add(holder_ent.id())
+    typed_ref = _base_typed_ref(holder_ent, holder_text)
+    if typed_ref is None:
+      return None
+    typedef_ent = typed_ref.ent()
+    typedef_text = str(typedef_ent.type() or "")
+    if _is_fn_pointer_text(typedef_text):
+      return typedef_text
+    function_type = _FN_TYPE_RE.match(typedef_text)
+    if function_type is not None:
+      is_pointer = bool(_SINGLE_POINTER_RE.search(holder_text)) or (
+          holder_ent.kind().check("parameter")
+          and _TYPE_QUALIFIER_RE.sub("", holder_text)
+          == str(typedef_ent.name()))
+      if not is_pointer:
+        return None
+      return "%s (*)(%s)" % (function_type.group(1), function_type.group(2))
+    holder_ent = typedef_ent
+    holder_text = typedef_text
+  return None
+
+
+def _base_typed_ref(holder_ent, holder_text):
+  """The 'Typed' ref of holder_ent to the type its declaration is built on:
+  the one whose name is holder_text without qualifiers and declarators
+  ('const hook_t *' -> 'hook_t'); the first 'Typed' ref otherwise."""
+  base_name = _TYPE_QUALIFIER_RE.sub("", holder_text)
+  first_ref = None
+  for typed_ref in holder_ent.refs("typed"):
+    if first_ref is None:
+      first_ref = typed_ref
+    if str(typed_ref.ent().name()) == base_name:
+      return typed_ref
+  return first_ref
+
+
+def _return_type(callee):
+  """Return type text of a function, or of the function a pointer targets
+  (the text before '(*' / '(^' in the resolved pointer type)."""
+  if _is_function(callee):
+    return callee.type()
+  pointer_type = _fn_pointer_type(callee)
+  if pointer_type is None:
+    return callee.type()
+  return re.split(r"\(\s*[*^]", pointer_type, 1)[0]
+
+
+def _callee_has_effects(callee, caches):
+  """True when calling callee is itself an act of control: it returns
+  nothing, or it (or any function it calls, directly or through a function
+  pointer) writes state visible outside the call: globals, statics, members
+  of non-local objects, or anything through a pointer/reference. Writes to
+  locals, including members of local structs/unions, are not effects."""
+  callee_id = callee.id()
+  if callee_id in caches.effects:
+    return caches.effects[callee_id]
+
+  return_type = str(_return_type(callee) or "").strip().lower()
+  if return_type in ("", "void"):
     result = True
+  elif _is_function(callee):
+    result = _reaches_writes(callee, caches)
   else:
-    for ref in callee.refs("set, modify, deref set, deref modify",
-                           unique=True):
-      tgt = ref.ent()
-      if tgt is None:
-        continue
-      if ref.kind().check("deref"):
-        result = True
-        break
-      if tgt.kind().check("global object, static object, member object"):
-        result = True
-        break
+    # Unresolved function pointer: no known target to inspect.
+    result = False
 
-  cache[cid] = result
+  caches.effects[callee_id] = result
   return result
+
+
+def _callees_of(function_ent, caches):
+  """Functions called by function_ent: direct callees plus the resolved
+  targets of its indirect calls."""
+  function_id = function_ent.id()
+  callees = caches.successors.get(function_id)
+  if callees is None:
+    found = {}
+    for call_ref in function_ent.refs("call", unique=True):
+      called_ent = call_ref.ent()
+      if called_ent is None:
+        continue
+      if _is_function(called_ent):
+        found[called_ent.id()] = called_ent
+      elif _is_callable(called_ent):
+        for target_ent in _pointer_targets(called_ent, caches):
+          found[target_ent.id()] = target_ent
+    callees = list(found.values())
+    caches.successors[function_id] = callees
+  return callees
+
+
+def _reaches_writes(start_ent, caches):
+  """True when start_ent, or any function reachable from it in the call
+  graph, writes state visible outside the call. Uses Tarjan's strongly
+  connected components (iteratively) so recursive call cycles are handled
+  and every function visited gets its result memoized."""
+  memo = caches.reach
+  start_id = start_ent.id()
+  if start_id in memo:
+    return memo[start_id]
+
+  index = {}
+  low = {}
+  ents = {}
+  scc_stack = []
+  on_stack = set()
+  work = []
+
+  def visit(function_ent):
+    function_id = function_ent.id()
+    index[function_id] = low[function_id] = len(index)
+    ents[function_id] = function_ent
+    scc_stack.append(function_id)
+    on_stack.add(function_id)
+    work.append((function_id, iter(_callees_of(function_ent, caches))))
+
+  visit(start_ent)
+  while work:
+    function_id, callee_iter = work[-1]
+    descended = False
+    for callee_ent in callee_iter:
+      callee_id = callee_ent.id()
+      if callee_id in memo:
+        continue
+      if callee_id not in index:
+        visit(callee_ent)
+        descended = True
+        break
+      if callee_id in on_stack:
+        low[function_id] = min(low[function_id], index[callee_id])
+    if descended:
+      continue
+
+    work.pop()
+    if work:
+      parent_id = work[-1][0]
+      low[parent_id] = min(low[parent_id], low[function_id])
+    if low[function_id] != index[function_id]:
+      continue
+
+    # function_id roots a component; its callees outside it are memoized.
+    members = set()
+    while True:
+      member_id = scc_stack.pop()
+      on_stack.discard(member_id)
+      members.add(member_id)
+      if member_id == function_id:
+        break
+    result = any(_writes_visible_state(ents[member_id], caches)
+                 for member_id in members)
+    if not result:
+      result = any(memo.get(callee_ent.id(), False)
+                   for member_id in members
+                   for callee_ent in _callees_of(ents[member_id], caches)
+                   if callee_ent.id() not in members)
+    for member_id in members:
+      memo[member_id] = result
+
+  return memo[start_id]
+
+
+def _writes_visible_state(function_ent, caches):
+  """True when function_ent itself writes a global or static object, writes
+  through a pointer or C++ reference, or writes a member of a non-local
+  object."""
+  for write_ref in function_ent.refs("set, modify"):
+    written_ent = write_ref.ent()
+    if written_ent is None:
+      continue
+    if write_ref.kind().check("deref"):
+      if not _is_local_array(written_ent):
+        return True
+    elif written_ent.kind().check("member object"):
+      if _member_write_is_visible(write_ref, caches):
+        return True
+    elif written_ent.kind().check("global object, static object"):
+      return True
+    elif _is_reference(written_ent) and not write_ref.kind().check("init"):
+      return True                   # write through a C++ reference
+  return False
+
+
+def _is_reference(object_ent):
+  """True for a C++ reference (T &, T &&): writing it writes the object it
+  is bound to, which lives outside the function. Binding it (its
+  initializer) is not such a write."""
+  return str(object_ent.type() or "").rstrip().endswith("&")
+
+
+def _is_local_array(object_ent):
+  """True for a non-static local array: subscripting it ('a[i] = x', which
+  Understand records as a deref write) changes only the function's own
+  storage. Array parameters are pointers, so they are not included."""
+  if not object_ent.kind().check("local object ~static"):
+    return False
+  type_text = str(object_ent.type() or "")
+  return "[" in type_text and "*" not in type_text
+
+
+def _member_write_is_visible(write_ref, caches):
+  """Decide whether a member write such as 'u.bits = x' changes state
+  outside the function, by walking the access path back to its base object
+  in the source: through '->', '(*p).', or a subscripted pointer it is
+  visible; on a global/static base it is visible; on a local or by-value
+  parameter base it is not. Anything unrecognized counts as visible."""
+  ent_lexer = _get_lexer(write_ref.file(), caches.ent_lexers,
+                         lookup_ents=True)
+  if ent_lexer is None:
+    return True
+  try:
+    member_lex = ent_lexer.lexeme(write_ref.line(), write_ref.column())
+  except Exception:
+    return True
+  if member_lex is None:
+    return True
+
+  while True:
+    access_lex = member_lex.previous(True, True)
+    if access_lex is None or access_lex.text() != ".":
+      return True                   # '->' or an unrecognized access path
+    base_lex = access_lex.previous(True, True)
+    subscripted = False
+    while base_lex is not None and base_lex.text() == "]":
+      base_lex = _matching_open_bracket(base_lex)
+      if base_lex is not None:
+        base_lex = base_lex.previous(True, True)
+      subscripted = True
+    if base_lex is None or base_lex.text() == ")":
+      return True                   # e.g. (*p).x or get().x
+    base_ent = base_lex.ent()
+    if base_ent is None:
+      return True
+    if base_ent.kind().check("member object"):
+      member_lex = base_lex         # nested access: a.b.c
+      continue
+    if base_ent.kind().check("global object, static object"):
+      return True
+    if _is_reference(base_ent):
+      return True                   # r.x where r is a C++ reference
+    if subscripted and not _is_local_array(base_ent):
+      return True                   # p[i].x indexes through a pointer
+    return False                    # local object or by-value parameter
+
+
+def _matching_open_bracket(close_lex):
+  """The '[' matching the ']' close_lex, scanning backward, or None."""
+  depth = 0
+  scan_lex = close_lex
+  while scan_lex is not None:
+    scan_text = scan_lex.text()
+    if scan_text == "]":
+      depth += 1
+    elif scan_text == "[":
+      depth -= 1
+      if depth == 0:
+        return scan_lex
+    scan_lex = scan_lex.previous(True, True)
+  return None
 
 
 def _signature(fn):
@@ -505,13 +1181,13 @@ def _is_c_family(fn):
   return "c" == lang or "c++" in lang or "objective" in lang
 
 
-def _get_lexer(file, cache):
+def _get_lexer(file, cache, lookup_ents=False):
   fid = file.id()
   if fid in cache:
     return cache[fid]
   lexer = None
   try:
-    lexer = file.lexer(lookup_ents=False)
+    lexer = file.lexer(lookup_ents=lookup_ents)
   except Exception:
     lexer = None
   cache[fid] = lexer
