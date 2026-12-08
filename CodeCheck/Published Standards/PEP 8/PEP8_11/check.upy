@@ -1,0 +1,242 @@
+# This script is designed to run with Understand - CodeCheck
+# Written by Jason Quinn
+# 12-7-26
+
+
+ERR1 = 'Tuple with a trailing comma should be surrounded by parentheses'
+ERR2 = 'Trailing comma on the same line as the closing "%1"'
+
+OPENERS = ('(', '[', '{')
+CLOSERS = (')', ']', '}')
+SKIP = ('Whitespace', 'Comment', 'Indent', 'Dedent')
+COMPARISONS = ('==', '!=', '<=', '>=')
+
+
+def ids():
+    return ('PEP8_11', 'PYTH_14')
+
+
+def name(id):
+    return {
+        'PEP8_11': 'Published Standards/PEP 8/When to Use Trailing Commas',
+        'PYTH_14': 'All Checks/Language Specific/Python/Styling/When to Use Trailing Commas',
+    }[id]
+
+
+def tags(id):
+    return {
+        'PEP8_11': [
+            'Language: Python',
+            'Standard: PEP 8',
+            'Styling',
+        ],
+        'PYTH_14': [
+            'Language: Python',
+            'Styling',
+        ],
+    }.get(id)
+
+
+def detailed_description(id):
+    desc = {
+        'PEP8_11': '''\
+<p><b>When to Use Trailing Commas</b></p>
+<p>Trailing commas are usually optional, except they are mandatory when
+making a tuple of one element. For clarity, it is recommended to
+surround the latter in (technically redundant) parentheses:</p>
+<pre><code language="Python"># Correct:
+FILES = ('setup.cfg',)
+</code></pre>
+<pre><code language="Python"># Wrong:
+FILES = 'setup.cfg',
+</code></pre>
+<p>When trailing commas are redundant, they are often helpful when a
+version control system is used, when a list of values, arguments or
+imported items is expected to be extended over time. The pattern is
+to put each value (etc.) on a line by itself, always adding a trailing
+comma, and add the close parenthesis/bracket/brace on the next line.
+However it does not make sense to have a trailing comma on the same
+line as the closing delimiter (except in the above case of singleton
+tuples):</p>
+<pre><code language="Python"># Correct:
+FILES = [
+    'setup.cfg',
+    'tox.ini',
+    ]
+initialize(FILES,
+           error=True,
+           )
+</code></pre>
+<pre><code language="Python"># Wrong:
+FILES = ['setup.cfg', 'tox.ini',]
+initialize(FILES, error=True,)
+</code></pre>
+<p>Reference: <i>https://peps.python.org/pep-0008/#when-to-use-trailing-commas</i></p>
+
+<p><b>Developer's Notes</b></p>
+<p>This check flags two things:</p>
+<ul>
+<li>A tuple without parentheses that ends in a trailing comma, such as
+<code>FILES = 'setup.cfg',</code> or <code>return x,</code>. This
+includes a one-element tuple being assigned to, as in
+<code>x, = values</code>. A lambda parameter list is not a tuple and is
+not flagged.</li>
+<li>A trailing comma followed by the closing parenthesis, bracket or
+brace on the same line. A one-element tuple, such as
+<code>('setup.cfg',)</code> or the subscript <code>table[key,]</code>,
+is not flagged. A call, a <code>def</code> parameter list, type
+parameters, an import list, the context managers of a <code>with</code>
+statement, a list, a set and a dictionary are flagged even with one
+element.</li>
+</ul>
+<p>Whether to put each value on its own line with a trailing comma is
+left to your judgment and is not checked. Whitespace between a trailing
+comma and the closing delimiter is flagged by the Pet Peeves check.</p>
+''',
+    }
+
+    desc['PYTH_14'] = desc['PEP8_11']
+
+    return desc[id]
+
+
+def test_entity(file):
+    return True
+
+
+def test_global():
+    return False
+
+
+def test_language(language):
+    return language == 'Python'
+
+
+def _next_code(toks, i):
+    # Next token after toks[i] that can end a bare tuple, following a
+    # backslash continuation onto the next line.
+    j = i + 1
+    while j < len(toks):
+        kind = toks[j].token()
+        if kind == 'Continuation':
+            j += 1
+            if j < len(toks) and toks[j].token() == 'Newline':
+                j += 1
+        elif kind in ('Whitespace', 'Indent', 'Dedent'):
+            j += 1
+        else:
+            return toks[j]
+    return None
+
+
+def _ends_bare_tuple(tok, lambdas, in_for):
+    if tok is None or tok.token() in ('Newline', 'Comment'):
+        return True
+    text = tok.text()
+    if tok.token() == 'Punctuation':
+        return text == ';' or (text == ':' and not lambdas)
+    if tok.token() == 'Operator':
+        return text.endswith('=') and text not in COMPARISONS
+    return in_for and tok.token() == 'Keyword' and text == 'in'
+
+
+def _shape(text, prev, before, prev_at_start, first):
+    # 'tuple' for parentheses that can hold a tuple, 'subscript' for a
+    # subscript, 'other' for anything that is never a tuple.
+    if text == '{':
+        return 'other'
+    after_operand = prev is not None and (
+        prev.token() in ('Identifier', 'String')
+        or (prev.token() == 'Punctuation' and prev.text() in CLOSERS))
+    if after_operand and prev.token() == 'Identifier' and (
+            prev.text() == 'await'
+            or (prev_at_start and prev.text() in ('match', 'case'))):
+        after_operand = False
+    if text == '(':
+        if prev is not None and prev.token() == 'Keyword' \
+                and prev.text() in ('import', 'with'):
+            return 'other'
+        return 'other' if after_operand else 'tuple'
+    if not after_operand:
+        return 'other'
+    # Type parameters, as in def f[T](), class C[T] and type A[T] = ...
+    if before is not None and (
+            (before.token() == 'Keyword' and before.text() in ('def', 'class'))
+            or (before is first and before.text() == 'type')):
+        return 'other'
+    return 'subscript'
+
+
+def check(check, file):
+    lexer = file.lexer(lookup_ents=False)
+    if not lexer:
+        return
+
+    toks = []
+    lex = lexer.first()
+    while lex:
+        toks.append(lex)
+        lex = lex.next()
+
+    stack = []
+    prev = None
+    before = None
+    first = None
+    prev_at_start = False
+    stmt_start = True
+    lambdas = 0
+    in_for = False
+    for i, tok in enumerate(toks):
+        kind = tok.token()
+        if kind in SKIP or kind == 'Continuation':
+            continue
+        if kind == 'Newline':
+            if not stack and (i == 0 or toks[i - 1].token() != 'Continuation'):
+                prev = before = None
+                stmt_start = True
+                lambdas = 0
+                in_for = False
+            continue
+
+        text = tok.text()
+        at_start = stmt_start
+        if stmt_start:
+            stmt_start = False
+            first = tok
+            in_for = (kind == 'Keyword' and text == 'for')
+        elif not stack and prev is not None and prev.text() == 'async' \
+                and kind == 'Keyword' and text == 'for':
+            in_for = True
+
+        if kind == 'Keyword' and text == 'lambda' and not stack:
+            lambdas += 1
+        elif kind == 'Punctuation':
+            if text in OPENERS:
+                shape = _shape(text, prev, before, prev_at_start, first)
+                stack.append({'shape': shape, 'commas': 0})
+            elif text in CLOSERS:
+                frame = stack.pop() if stack else None
+                if (frame and prev is not None and prev.text() == ','
+                        and prev.line_end() == tok.line_begin()
+                        and not (frame['shape'] != 'other'
+                                 and frame['commas'] == 1)):
+                    check.violation(None, file, prev.line_begin(),
+                                    prev.column_begin(), ERR2, text)
+            elif text == ',':
+                if stack:
+                    stack[-1]['commas'] += 1
+                elif _ends_bare_tuple(_next_code(toks, i), lambdas, in_for):
+                    check.violation(None, file, tok.line_begin(),
+                                    tok.column_begin(), ERR1)
+            elif text == ':' and not stack and lambdas:
+                lambdas -= 1
+            elif text == ';' and not stack:
+                stmt_start = True
+                lambdas = 0
+                in_for = False
+                prev = before = None
+                continue
+
+        before = prev
+        prev = tok
+        prev_at_start = at_start
