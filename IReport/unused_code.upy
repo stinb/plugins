@@ -1,219 +1,190 @@
+import json
 
-"""
-====================================================================================================
-This iReport plugin generates a report summarizing unused code in the given database.
+import understand
+import und_lib.unused_code as unused_code
 
-Notes:
-    This script must have the following CodeChecks selected to 'run in background' and any
-    violations to be populating the Violation Browser in order for this iReport to generate
-    accurate results:
-    - CPP_F003 (Unused functions)
-    - CPP_V007 (Unused local variables)
-    - CPP_V008 (Unused global variables)
-    - CC_PLUG_DUPLICATES (Duplicate lines of code)
-    - RECOMMENDED_00 (Commented lines of code)
-    - RECOMMENDED_12 (Unreachable code)
-====================================================================================================
-"""
+# A page without breadcrumbs exports as index.html, so links back to the
+# summary use that name.
+SUMMARY_PAGE = "index"
+ALL_PAGE = "All"
+FILE_PAGE_PREFIX = "File:"
 
+CATEGORY_NAMES = dict(unused_code.CATEGORIES)
 
-def name() -> str:
-  """Returns the name of the report."""
+def name():
   return "Unused Code Report"
 
 def description():
-  return '''
-  This iReport plugin generates a report summarizing unused code in the given database.
+  return '''List the unused functions, subprograms and variables in a project or an architecture.
+  <p>Code that nothing calls or reads still has to be read, built and
+  maintained. This report counts the unused entities in each file, so you
+  can see where they collect, and lists them so you can remove them. It
+  covers every language Understand analyzes. Click a file to list its unused
+  entities, or list them all in one table.</p>
 
-  <p>It requires running the <a href="und://plugin/config/Unused%20Code%20Subset">
-  Unused Code Subset</a> configuration in the background.</p>
+  <p>By default it leaves out entities that other code is meant to use, such
+  as functions declared in a header or public members of a class, since code
+  outside the project may call them.</p>
 
-  <p>See also the charts <a href="und://plugin/graph/Unused%20Entities-Custom">
-  Unused Entities</a> and <a href="und://plugin/graph/Unused%20Lines-Custom">Unused
-  Lines</a>.</p>
+  <p>For repeated code, see the
+  <a href="und://plugin/ireport/Duplicate%20Lines%20of%20Code">Duplicate
+  Lines of Code</a> report.</p>
   '''
 
 def tags():
   return [
     'Target: Project',
+    'Target: Architectures',
     'Language: Any',
-    'Unused Code',
   ]
 
-def test_global(db) -> bool:
-  """Return True for global report."""
+def test_global(db):
   return True
 
-
-def support_abort() -> bool:
+def test_architecture(arch):
   return True
 
+def support_abort():
+  return True
 
-def generate(report, db, page: str = None) -> None:
-  """
-  Generates the report.
+def init(report, target=None):
+  unused_code.define_options(report.options())
 
-  Args:
-  report: The report object.
-  db: The database object.
-  page: The current page (optional).
-  """
+def pages(report, target):
+  rules = unused_code.rules_from_options(report.options())
+  counts = unused_code.target_counts(target, rules,
+    report.cache(unused_code.cache_id(rules)), report.is_aborted)
+  if counts is None:
+    return [SUMMARY_PAGE]
+  files = [FILE_PAGE_PREFIX + str(file.id()) for file, count in counts
+    if any(count.values())]
+  return [SUMMARY_PAGE, ALL_PAGE] + files if files else [SUMMARY_PAGE]
 
-  # Navigate between pages with breadcrumbs - TODO
-  page = "Unused Code Report"
+def generate(report, target, page=""):
+  rules = unused_code.rules_from_options(report.options())
+  if page == ALL_PAGE:
+    all_page(report, target, rules)
+    return
+  if page and page.startswith(FILE_PAGE_PREFIX):
+    file = report.db().ent_from_id(int(page[len(FILE_PAGE_PREFIX):]))
+    if file:
+      file_page(report, file, page, rules)
+      return
+  summary_page(report, target, rules)
 
-  if page == "Unused Code Report":
-    # Landing page
-    report.heading(1)
-    report.print("Unused Code Report")
-    report.heading()
+def target_name(target):
+  if isinstance(target, understand.Arch):
+    return target.longname()
+  return target.name()
 
-    report.heading(1)
-    report.print(db.name())
-    report.heading()
+def summary_page(report, target, rules):
+  counts = unused_code.target_counts(target, rules,
+    report.cache(unused_code.cache_id(rules)), report.is_aborted)
+  if counts is None:
+    return
+  found = [(file, count) for file, count in counts if any(count.values())]
+  categories = unused_code.target_categories([file for file, _ in counts])
 
-    # Files
-    ents = db.ents("file ~unknown ~unresolved")
+  report.heading(1)
+  report.print("Unused Code Report")
+  report.heading()
+  report.heading(2)
+  report.print(target_name(target))
+  report.heading()
+  if not found:
+    report.print("No unused entities found.")
+    return
 
-    if ents:
-      if len(ents) > 1:
-        graph_unused_funcs = 0
-        graph_unused_local = 0
-        graph_unused_global = 0
+  report.draw(target, "Unused Entities",
+    unused_code.options_string(report.options()))
 
-        for ent in ents:
-          if report.is_aborted():
-            return
-          graph_viol_list = ent.violations()
-          for viol in graph_viol_list:
-            check_id = viol.check_id()
+  report.pagelink(ALL_PAGE)
+  report.print("All unused entities")
+  report.pagelink()
+  report.print("\n")
 
-            if check_id == "CPP_F003":            # Unused functions
-              graph_unused_funcs += 1
-            elif check_id == "CPP_V007":          # Unused local variables
-              graph_unused_local += 1
-            elif check_id == "CPP_V008":          # Unused global variables
-              graph_unused_global += 1
-
-        try:
-          report.draw(db, "Unused Lines", "Legend=right")
-        except Exception as e:
-          report.print("Unable to draw \"Unused Lines\" chart: ")
-          report.print(str(e))
-          pass
-
-        if (graph_unused_funcs > 0) or (graph_unused_local > 0) or (graph_unused_global > 0):
-          try:
-            report.draw(db, "Unused Entities")
-          except Exception as e:
-            report.print("Unable to draw \"Unused Entities\" chart: ")
-            report.print(str(e))
-            pass
-
-
-    # Print File Summary Table
-    if ents:
-      _print_files_table(report, ents)
-
-
-def _print_files_table(report, ents) -> None:
-  """Prints the files table."""
-  report.table(["File", "Lines of Code", "Unused Functions", "Unused Local Variables", "Unused Globals", "Unreachable Code", "Duplicate Lines of Code", "Commented Lines of Code", "Inactive Lines of Code"])
-
-  for ent in ents:
+  columns = [{"name": "File", "filtertype": "string", "sort": "ascending"}]
+  for _, label in categories:
+    columns.append({"name": label, "filtertype": "numeric"})
+  columns.append({"name": "Total", "filtertype": "numeric"})
+  report.table(json.dumps(columns))
+  for file, count in found:
     if report.is_aborted():
       return
-
-    # Gather violations from the database for populating table
-    viol_list = ent.violations()
-    unused_funcs = []
-    unused_local = []
-    unused_global = []
-    duplicate_code = []
-    commented_code = []
-    unreachable_code = []
-
-    for viol in viol_list:
-      check_id = viol.check_id()
-
-      if check_id == "CPP_F003":             # Unused functions
-        unused_funcs.append(check_id)
-      elif check_id == "CPP_V007":           # Unused local variables
-        unused_local.append(check_id)
-      elif check_id == "CPP_V008":           # Unused global variables
-        unused_global.append(check_id)
-      elif check_id == "CC_PLUG_DUPLICATES": # Duplicate lines of code
-        duplicate_code.append(check_id)
-      elif check_id == "RECOMMENDED_00":     # Commented lines of code
-        commented_code.append(check_id)
-      elif check_id == "RECOMMENDED_12":     # Unreachable code
-        unreachable_code.append(check_id)
-
-    unused_funcs_count = len(unused_funcs)
-    unused_local_count = len(unused_local)
-    unused_global_count = len(unused_global)
-    duplicate_code_count = len(duplicate_code)
-    commented_code_count = len(commented_code)
-    unreachable_code_count = len(unreachable_code)
-
-    # Populate Table
     report.tablecell()
-    report.print(ent.relname())
-
-    # Lines of Code
+    report.pagelink(FILE_PAGE_PREFIX + str(file.id()))
+    report.print(file.relname())
+    report.pagelink()
+    for category, _ in categories:
+      report.tablecell()
+      report.print(str(count[category]))
     report.tablecell()
-    try:
-      report.print(str(ent.metric("CountLineCode")))
-    except Exception as e:
-      logging.error(f"Unable to print file metric: {e}")
+    report.print(str(sum(count.values())))
+  report.table()
 
-    # Unused Functions
+def all_page(report, target, rules):
+  report.breadcrumbs([SUMMARY_PAGE, ALL_PAGE], 1,
+    ["Unused Code Report", "All unused entities"])
+  report.heading(1)
+  report.print("All unused entities in " + target_name(target))
+  report.heading()
+
+  counts = unused_code.target_counts(target, rules,
+    report.cache(unused_code.cache_id(rules)), report.is_aborted)
+  if counts is None:
+    return
+  rows = []
+  for file, count in counts:
+    if report.is_aborted():
+      return
+    # Only files with unused entities are looked at again.
+    if any(count.values()):
+      for category, ent, line in unused_code.file_entities(file, rules):
+        rows.append((file, category, ent, line))
+  entity_table(report, rows, show_file=True)
+
+def file_page(report, file, page, rules):
+  report.breadcrumbs([SUMMARY_PAGE, page], 1,
+    ["Unused Code Report", file.relname()])
+  report.heading(1)
+  report.print(file.relname())
+  report.heading()
+  rows = [(file, category, ent, line)
+    for category, ent, line in unused_code.file_entities(file, rules)]
+  entity_table(report, rows, show_file=False)
+
+def entity_table(report, rows, show_file):
+  if not rows:
+    report.print("No unused entities found.")
+    return
+
+  columns = [{"name": "Entity", "filtertype": "string"}]
+  if show_file:
+    columns.append({"name": "File", "filtertype": "string", "sort": "ascending"})
+  columns += [
+    {"name": "Kind", "filtertype": "string"},
+    {"name": "Category", "filtertype": "string"},
+    {"name": "Line", "filtertype": "numeric"},
+  ]
+  if not show_file:
+    columns[-1]["sort"] = "ascending"
+  report.table(json.dumps(columns))
+  for file, category, ent, line in rows:
     report.tablecell()
-    try:
-      report.print(str(unused_funcs_count))
-    except Exception as e:
-      logging.error(f"Unable to print number of unused functions: {e}")
-
-    # Unused Local Variables
+    report.entity(ent)
+    report.print(ent.name())
+    report.entity()
+    if show_file:
+      report.tablecell()
+      report.pagelink(FILE_PAGE_PREFIX + str(file.id()))
+      report.print(file.relname())
+      report.pagelink()
     report.tablecell()
-    try:
-      report.print(str(unused_local_count))
-    except Exception as e:
-      logging.error(f"Unable to print number of unused locals: {e}")
-
-    # Unused Global Variables
+    report.print(ent.kind().name())
     report.tablecell()
-    try:
-      report.print(str(unused_global_count))
-    except Exception as e:
-      logging.error(f"Unable to print number of unused globals: {e}")
-
-    # Unreachable Code
+    report.print(CATEGORY_NAMES[category])
     report.tablecell()
-    try:
-      report.print(str(unreachable_code_count))
-    except Exception as e:
-      logging.error(f"Unable to print amount of unreachable code: {e}")
-
-    # Duplicate Lines of Code
-    report.tablecell()
-    try:
-      report.print(str(duplicate_code_count))
-    except Exception as e:
-      logging.error(f"Unable to print number of duplicate lines of code: {e}")
-
-    # Commented Lines of Code
-    report.tablecell()
-    try:
-      report.print(str(commented_code_count))
-    except Exception as e:
-      logging.error(f"Unable to print number of commented lines of code: {e}")
-
-    # Inactive Lines of Code
-    report.tablecell()
-    try:
-      report.print(str(ent.metric("CountLineInactive")))
-    except Exception as e:
-      logging.error(f"Unable to print file metric: {e}")
-
+    report.syncfile(file.longname(), line)
+    report.print(str(line))
+    report.syncfile()
   report.table()

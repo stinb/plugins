@@ -10,7 +10,7 @@ A CodeCheck configuration can be run in the background to automatically update a
 
 ## Running Configurations in the Background
 
-Some plugins such as the [HIS NOMV](und://plugin/metric/HISNOMV) metric and the [Unused Code](und://plugin/ireport/Unused%20Code%20Report) require running specific checks in the background. You can find configurations for these checks in the Plugin Manager and set them to run in the background using the dropdown arrow next to the run button.
+Some plugins such as the [HIS NOMV](und://plugin/metric/HISNOMV) metric require running specific checks in the background. You can find configurations for these checks in the Plugin Manager and set them to run in the background using the dropdown arrow next to the run button.
 
 ![image](plugin_run_bg.png)
 
