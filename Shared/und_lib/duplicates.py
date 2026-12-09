@@ -63,17 +63,24 @@ def fileLines(file, ignoredTokens = ["Whitespace", "Comment", "Newline"]):
 
   return text, numbers
 
-def defineOptions(plugin):
+def defineOptions(plugin, standard=True):
   if not hasattr(plugin, "options"):
     return
-  plugin.options().integer("lines","Minimum # lines to match",5)
+  plugin.options().integer("lines","Minimum # lines to match",10)
   plugin.options().checkbox("ws","Ignore Whitespace",True)
   plugin.options().checkbox("comments","Ignore Comments",True)
+  if standard:
+    plugin.options().checkbox("standard","Exclude Standard Library Files",True)
 
 def lineOption(plugin):
   if not hasattr(plugin, "options"):
-    return 5
+    return 10
   return plugin.options().lookup("lines")
+
+def excludeStandardOption(plugin):
+  if not hasattr(plugin, "options"):
+    return True
+  return plugin.options().lookup("standard")
 
 def ignoresOption(plugin):
   if not hasattr(plugin, "options"):

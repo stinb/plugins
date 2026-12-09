@@ -1,5 +1,1 @@
-This folder contains plugin scripts for duplicate lines of code. All plugin scripts use the common [duplicates.py](https://github.com/stinb/plugins/blob/main/Solutions/duplicates/duplicates.py) so if a script is installed individually, the common file must be installed as well. Instead of installing individual scripts, it's recommended to copy the entire folder to the plugin directory:
-
-- Windows – C:\Program Files\SciTools\conf\plugin\User\
-- Mac – /Users/username/Library/Application Support/SciTools/plugin/
-- Linux – /home/username/.config/SciTools/plugin/
+This folder contains plugin scripts for duplicate lines of code. They ship with Understand. The scripts import the shared modules `duplicates.py` and `kind_util.py` from [und_lib](https://github.com/stinb/plugins/tree/main/Shared/und_lib), which Understand loads from its own installation, so a newer version of these scripts from this repository may need a newer build of Understand.

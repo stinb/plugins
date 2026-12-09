@@ -1,22 +1,39 @@
 import und_lib.duplicates as duplicates
+import und_lib.kind_util as kind_util
 import understand
 
 FILE_KINDSTR = "file ~unknown ~unresolved ~unparsed"
 
+# The project metrics match every file against every other, so they're cached.
+# The file metrics match each file only against itself.
+PROJECT_IDS = ("DuplicateLinesOfCode", "DuplicateLinesOfCodePercent")
+FILE_IDS = ("DuplicateLinesOfCodeFile", "DuplicateLinesOfCodeFilePercent")
+PERCENT_IDS = ("DuplicateLinesOfCodePercent", "DuplicateLinesOfCodeFilePercent")
+
 def ids():
-  return ["DuplicateLinesOfCode", "DuplicateLinesOfCodePercent"]
+  return list(PROJECT_IDS + FILE_IDS)
 
 def name(id):
-  if id == "DuplicateLinesOfCodePercent":
-    return "Duplicated Lines of Code Percentage"
-  return "Duplicated Lines of Code"
+  return {
+    "DuplicateLinesOfCode": "Duplicated Lines of Code (Project)",
+    "DuplicateLinesOfCodePercent":
+      "Duplicated Lines of Code Percentage (Project)",
+    "DuplicateLinesOfCodeFile": "Duplicated Lines of Code (File)",
+    "DuplicateLinesOfCodeFilePercent":
+      "Duplicated Lines of Code Percentage (File)",
+  }.get(id, "")
 
 def description(id):
+  if id in FILE_IDS:
+    return file_description(id)
   return """<p>The {} of unique lines that are duplicated.</p>
-  <p>This metric plugin searches the entire project for duplicate lines. The
-  number minimum number of lines to match and options to ignore whitespace and
-  comments can be edited per project through the Project Configuration dialog
-  metrics page.</p>
+  <p>This metric plugin searches the entire project for duplicate lines. What
+  counts as a duplicate, such as the minimum number of matching lines, can be
+  changed for each project with <b>Configure</b> in the Plugin Manager.</p>
+
+  <p>To count only code repeated within the same file, see
+  <a href="und://plugin/metric/DuplicateLinesOfCodeFile">
+  Duplicated Lines of Code (File)</a>.</p>
 
   <p>See also the interactive report
   <a href="und://plugin/ireport/Duplicate%20Lines%20of%20Code">Duplicate Lines of
@@ -28,6 +45,21 @@ def description(id):
   solution</a>.</p>
   """.format("number" if id == "DuplicateLinesOfCode" else "percent")
 
+def file_description(id):
+  return """<p>The {} of lines in code that is repeated within the same
+  file</p>
+  <p>A block of lines is duplicated when the same lines appear elsewhere in
+  the same file. Every copy is counted, including the first. Copies in other
+  files are not counted; for duplicates across the project, see
+  <a href="und://plugin/metric/DuplicateLinesOfCode">Duplicated Lines of Code
+  (Project)</a>.
+  For an architecture or the project, the value covers each of its files
+  separately.</p>
+  <p>What counts as a duplicate, such as the minimum number of matching
+  lines, can be changed for each project with <b>Configure</b> in the Plugin
+  Manager.</p>
+  """.format("number" if id == "DuplicateLinesOfCodeFile" else "percent")
+
 def tags(id):
   return [
     'Category: Lines',
@@ -37,23 +69,35 @@ def tags(id):
     'Target: Project',
     'Language: Any',
     'Duplicate Code',
-    'Cost: Cached',
-  ]
+    'Cost: Cached' if id in PROJECT_IDS else 'Cost: Query',
+  ] + (['Line Metric'] if id == "DuplicateLinesOfCodeFile" else [])
 
 def define_options(metric):
   duplicates.defineOptions(metric)
 
 def is_integer(id):
-   return id == "DuplicateLinesOfCode"
+   return id not in PERCENT_IDS
 
 def test_entity(metric, ent):
-  return hasattr(metric, "cache") and ent.kind().check(FILE_KINDSTR)
+  return can_compute(metric) and ent.kind().check(FILE_KINDSTR)
 
 def test_architecture(metric, arch):
-  return hasattr(metric, "cache")
+  return can_compute(metric)
 
 def test_global(metric, db):
-  return hasattr(metric, "cache")
+  return can_compute(metric)
+
+def can_compute(metric):
+  # The project metrics need somewhere to keep the matches between files.
+  return metric.id() in FILE_IDS or hasattr(metric, "cache")
+
+def test_line(metric):
+  return metric.id() == "DuplicateLinesOfCodeFile"
+
+def lines(metric, file):
+  lines = file_duplicate_lines(file, duplicates.lineOption(metric),
+    duplicates.ignoresOption(metric))
+  return {line: 1 for line in lines}
 
 def test_available(metric,entkindstr):
   # Kind check if requested
@@ -68,14 +112,29 @@ def value(metric, target):
   ignores = duplicates.ignoresOption(metric)
   lines = duplicates.lineOption(metric)
 
-  cachename = "Duplicates_{}_{}".format(lines, ",".join(ignores))
+  excludeStandard = duplicates.excludeStandardOption(metric)
+
+  if metric.id() in FILE_IDS:
+    dupls = 0
+    loc = 0
+    for file in files(target, excludeStandard):
+      if metric.is_aborted():
+        return
+      dupls += len(file_duplicate_lines(file, lines, ignores))
+      loc += file.metric("CountLineCode") or 0
+    if metric.id() in PERCENT_IDS:
+      return dupls / loc if loc else 0
+    return dupls
+
+  cachename = "Duplicates_{}_{}_{}".format(lines, ",".join(ignores),
+    excludeStandard)
 
   cache = metric.cache(cachename)
   if cache.is_empty():
     # Find matches
     matches = duplicates.Matches(lines)
 
-    for file in metric.db().ents(FILE_KINDSTR):
+    for file in files(metric.db(), excludeStandard):
       if metric.is_aborted():
         return
       matches.processFile(file, duplicates.fileLines(file,ignores)[0])
@@ -83,28 +142,32 @@ def value(metric, target):
     # store
     cache.clear()
     total = 0
-    duplLines = matches.duplicateLines()
-    for file, lineset in duplLines.items():
+    for file, lineset in matches.duplicateLines().items():
       cache.insert(len(lineset), ent=file)
       total += len(lineset)
+    # Also marks the cache as filled when nothing is duplicated.
     cache.insert(total)
 
-  # Return count from cache
+  # Count from cache over the same files that were matched, so the line count
+  # the percentage divides by covers the same files.
   dupls = 0
   loc = 0
-  if isinstance(target, understand.Db):
-    dupls = cache.value(value=0)
-    loc = target.metric("CountLineCode")
-  elif isinstance(target, understand.Arch):
-    for ent in target.ents(True):
-      if ent.kind().check(FILE_KINDSTR):
-        dupls += cache.value(ent=ent,value=0)
-        loc += ent.metric("CountLineCode")
-  else:
-    dupls = cache.value(ent=target, value=0)
-    loc = target.metric("CountLineCode")
+  for file in files(target, excludeStandard):
+    dupls += cache.value(ent=file, value=0)
+    loc += file.metric("CountLineCode") or 0
 
-  if metric.id() == "DuplicateLinesOfCodePercent":
+  if metric.id() in PERCENT_IDS:
     return dupls / loc if loc else 0
   return dupls
 
+def file_duplicate_lines(file, lines, ignores):
+  """Return the lines of every copy of a block repeated within file."""
+  text, numbers = duplicates.fileLines(file, ignores)
+  matches = duplicates.Matches(lines)
+  matches.processFile(file, text)
+  return {numbers[i] for i in matches.duplicateLines().get(file, ())}
+
+def files(target, excludeStandard):
+  return [file for file in
+    kind_util.list_files(target, exclude_standard=excludeStandard)
+    if file.kind().check(FILE_KINDSTR)]
