@@ -6,6 +6,7 @@ import understand
 # CLASS_LIKE_KIND_STR to allow overlaps.
 
 FUNCTION_KIND_STR_WITH_UNRESOLVED=("ada entry, ada function, ada procedure, ada protected, ada task,"
+  "basic method,"
   "c function,"
   "csharp method,"
   "fortran block data, fortran function, fortran interface, fortran program, fortran subroutine,"
@@ -17,6 +18,7 @@ FUNCTION_KIND_STR_WITH_UNRESOLVED=("ada entry, ada function, ada procedure, ada 
   "vhdl procedure, vhdl function, vhdl process, vhdl architecture,"
   "web ~class function, web method")
 FUNCTION_KIND_STR=("ada entry ~unresolved, ada function ~unresolved, ada procedure ~unresolved, ada protected ~unresolved, ada task ~unresolved,"
+  "basic method ~unresolved,"
   "c function ~unresolved,"
   "csharp method ~unresolved,"
   "fortran block data ~unresolved, fortran function ~unresolved, fortran interface ~unresolved, fortran program ~unresolved, fortran subroutine ~unresolved,"
