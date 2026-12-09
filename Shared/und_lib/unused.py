@@ -268,11 +268,34 @@ def unused_local_variables(file, lexers=None, rules=METRIC_RULES):
     if not (ref.scope().kind().check(LOCAL_SCOPE_KIND_STR) or
         var.kind().check("c templateparameter")):
       continue
-    if (is_written_name(file_lexer(file, lexers), ref) and
-        passes_visibility(var, rules, lambda var: True) and
-        is_unused_local_variable(var, lexers, rules)):
+    if is_unused_local_reference(ref, lexers, rules):
       result.append(ref)
   return result
+
+def unused_function_local_variables(func, lexers=None, rules=METRIC_RULES):
+  """Return the define or declare reference of each local variable of func
+  that nothing reads."""
+  result = []
+  seen = set()
+  if lexers is None:
+    lexers = {}
+  # Declarations can be seen more than once, such as an Ada variable declared
+  # in both a specification and a body.
+  for ref in func.refs("define, declare", LOCAL_VARIABLE_KIND_STR, True):
+    if ref.ent() in seen:
+      continue
+    seen.add(ref.ent())
+    if is_unused_local_reference(ref, lexers, rules):
+      result.append(ref)
+  return result
+
+def is_unused_local_reference(ref, lexers, rules):
+  """True if nothing reads the local variable that ref defines or declares,
+  and the declaration was written in the source."""
+  var = ref.ent()
+  return (is_written_name(file_lexer(ref.file(), lexers), ref) and
+    passes_visibility(var, rules, lambda var: True) and
+    is_unused_local_variable(var, lexers, rules))
 
 def is_unused_local_variable(var, lexers=None, rules=METRIC_RULES):
   """

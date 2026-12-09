@@ -1,0 +1,181 @@
+import und_lib.kind_util as kind_util
+import und_lib.unused as unused
+import und_lib.unused_code as unused_code
+import understand
+
+# Each metric counts one category of the Unused Code report.
+CATEGORY = {
+  "CountUnusedFunction": "functions",
+  "CountUnusedSubprogram": "subprograms",
+  "CountUnusedLocalVariable": "local_variables",
+  "CountUnusedGlobalVariable": "global_variables",
+  "CountUnusedMemberVariable": "member_variables",
+}
+
+# The languages each metric can count anything in. With these rules, Jovial
+# and Rust functions never have limited visibility, so only their local
+# variables are counted, and a C struct is a data layout whose fields aren't.
+LANGUAGES = {
+  "CountUnusedFunction": ["C", "C++", "C#", "Java", "Python", "Web"],
+  "CountUnusedSubprogram": ["Ada", "Basic", "Fortran", "Pascal", "VHDL"],
+  "CountUnusedLocalVariable": ["Ada", "Basic", "C", "C++", "C#", "Fortran",
+    "Java", "Jovial", "Pascal", "Python", "Rust", "VHDL", "Web"],
+  "CountUnusedGlobalVariable": ["Ada", "C", "C++", "Fortran"],
+  "CountUnusedMemberVariable": ["Ada", "Basic", "C++", "C#", "Fortran",
+    "Java", "Pascal"],
+}
+
+REPORT_LINK = '''<a href="und://plugin/ireport/Unused%20Code%20Report">Unused
+  Code Report</a>'''
+
+def ids():
+  return list(CATEGORY)
+
+def name(id):
+  return dict(unused_code.CATEGORIES).get(CATEGORY.get(id), "")
+
+def description(id):
+  if id == "CountUnusedFunction":
+    return FUNCTION_DESCRIPTION.format("functions", "methods", REPORT_LINK)
+  if id == "CountUnusedSubprogram":
+    return FUNCTION_DESCRIPTION.format("subprograms", "procedures and functions", REPORT_LINK)
+  if id == "CountUnusedLocalVariable":
+    return '''<p>The number of local variables nothing reads</p>
+    <p>A local variable is counted when nothing in the project reads its value.
+    Declaring, initializing and assigning a variable are all writes, so a
+    variable that is only ever written counts as unused. Writing through a
+    pointer reads the pointer, so <code>p-&gt;field = 0</code> counts as a read
+    of <code>p</code>, and so does setting a member, as in
+    <code>obj.field = 0</code>. Assigning to a reference changes the variable
+    it refers to, so a reference that is assigned is not counted either.
+    Parameters are not counted, because an unused parameter is usually
+    required by the signature.</p>
+
+    <p>Some variables are not counted even when nothing reads them: a C++
+    object whose class has a destructor, such as a lock guard, which does its
+    work when it is created and destroyed; a volatile object, such as a
+    hardware register, where writing has an effect of its own; an Ada loop
+    variable, which the language requires; and names such as Python's
+    <code>_</code> that mark a value as deliberately unused. VHDL signals and
+    constants count as locals of their architecture, block or process.</p>
+
+    <p>For a function, the value counts the local variables it defines; for a
+    file, those of every function in it; and for an architecture or the
+    project, those in each of its files. The {0} lists them.</p>
+
+    <h3>Example:</h3>
+    <pre><code language="C++">
+    int example()               // CountUnusedLocalVariable = 2
+    {{
+      int used = 1;             // read by the return statement
+      int declaredOnly;         // +1 never mentioned again
+      int writtenOnly = 2;      // +1 initialized, never read
+      return used;
+    }}
+    </code></pre>
+    '''.format(REPORT_LINK)
+  if id == "CountUnusedGlobalVariable":
+    return '''<p>The number of global variables nothing reads</p>
+    <p>{0} That means C and C++ globals that are static or in an unnamed
+    namespace, a C++ const defined in a source file, Ada objects declared in a
+    package body, and Fortran variables private to a module. A global is not
+    counted when creating it runs code, which is often why it exists, as in
+    <code>static bool registered = Register();</code>, or when it's volatile,
+    where writing has an effect of its own.</p>
+    <p>For a file, the value counts the global variables defined in it; for an
+    architecture or the project, those in each of its files. The {1} lists
+    them with its default options. To also count globals that other files
+    could use, change its <i>Allow entities that other code could use</i>
+    option.</p>
+    '''.format(LIMITED_VARIABLES, REPORT_LINK)
+  if id == "CountUnusedMemberVariable":
+    return '''<p>The number of member variables nothing reads</p>
+    <p>{0} That means private member variables and fields, and in C++, the
+    members of a class defined only in a source file. A struct or union with no
+    member functions is treated as a data layout, whose fields are needed even
+    when nothing names them, and members a macro declares, such as the ones
+    Qt's <code>Q_OBJECT</code> adds, aren't counted. Neither is Java's
+    <code>serialVersionUID</code>, which serialization reads.</p>
+    <p>For a file, the value counts the member variables defined in it; for an
+    architecture or the project, those in each of its files. The {1} lists
+    them with its default options. To also count members that other files
+    could use, change its <i>Allow entities that other code could use</i>
+    option.</p>
+    '''.format(LIMITED_VARIABLES, REPORT_LINK)
+
+
+FUNCTION_DESCRIPTION = '''<p>The number of {0} that are never called and couldn't be called from outside the project</p>
+  <p>Code that nothing calls still has to be read, built and maintained.
+  Finding no calls in the project doesn't make a public function unused,
+  so only {0} with limited visibility are counted, such as C and C++
+  static functions, private {1}, and {0} declared only in an Ada package
+  body or a Pascal unit's implementation section. Virtual methods and
+  overrides aren't counted, because a call through a base class can reach
+  them, and neither are constructors, operators and template members, which
+  are often called with no call written in the source.</p>
+  <p>For a file, the value counts the {0} defined in it; for an
+  architecture or the project, the {0} in each of its files. The
+  {2} lists them with its default options. To also count {0} that other
+  files could use, change its <i>Allow entities that other code could
+  use</i> option.</p>
+  '''
+
+LIMITED_VARIABLES = '''Finding no reads in the project doesn't make a
+  public variable unused, so only variables that code outside the project
+  couldn't use are counted.'''
+
+def tags(id):
+  return [
+    'Category: Contents',
+    'Target: Files',
+    'Target: Architectures',
+    'Target: Project',
+  ] + (['Target: Functions'] if id == "CountUnusedLocalVariable" else []) + [
+    'Cost: Query',
+    'Unused Code',
+  ] + ['Language: ' + language for language in LANGUAGES[id]]
+
+def is_integer(id):
+  return True
+
+def entity_kinds(id):
+  if id == "CountUnusedLocalVariable":
+    return kind_util.FUNCTION_KIND_STR + "," + kind_util.FILE_KIND_STR
+  return kind_util.FILE_KIND_STR
+
+# "C" is only for the tags: entities and projects report C as "C++".
+def in_project(id, db):
+  return bool(set(LANGUAGES[id]) & set(db.language()))
+
+def test_available(metric, entkindstr):
+  if not in_project(metric.id(), metric.db()):
+    return False
+  if entkindstr:
+    my_kinds = set(understand.Kind.list_entity(entity_kinds(metric.id())))
+    test_kinds = set(understand.Kind.list_entity(entkindstr))
+    return len(my_kinds.intersection(test_kinds)) > 0
+  return True
+
+def test_entity(metric, ent):
+  return (ent.kind().check(entity_kinds(metric.id())) and
+    ent.language() in LANGUAGES[metric.id()])
+
+def test_architecture(metric, arch):
+  return in_project(metric.id(), metric.db())
+
+def test_global(metric, db):
+  return in_project(metric.id(), db)
+
+def value(metric, target):
+  id = metric.id()
+  if isinstance(target, understand.Ent) and not target.kind().check("file"):
+    return len(unused.unused_function_local_variables(target))
+
+  rules = unused.METRIC_RULES
+  cache = metric.cache(unused_code.cache_id(rules))
+  if isinstance(target, understand.Ent):
+    return unused_code.file_counts(target, rules, cache)[CATEGORY[id]]
+  counts = unused_code.target_counts(target, rules, cache, metric.is_aborted)
+  if counts is None:
+    return
+  return sum(count[CATEGORY[id]] for _, count in counts)

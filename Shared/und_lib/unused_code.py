@@ -22,7 +22,6 @@ VISIBILITY_CHOICES = {
   "Those with a shared declaration": unused.VISIBILITY_SHARED,
   "All without limited visibility": unused.VISIBILITY_LIMITED,
 }
-DEFAULT_VISIBILITY = "Those with a shared declaration"
 
 # Each kind of unused entity, in the order counts are cached.
 CATEGORIES = (
@@ -46,17 +45,20 @@ GLOBAL_LANGUAGES = frozenset(["Ada", "C++", "Fortran"])
 MEMBER_LANGUAGES = frozenset(["Ada", "Basic", "C++", "C#", "Fortran", "Java",
   "Pascal"])
 
-def define_options(options):
+def define_options(options, defaults=unused.METRIC_RULES):
+  """Define the options, set to the rules in defaults."""
+  visibility = next(text for text, value in VISIBILITY_CHOICES.items()
+    if value == defaults.visibility)
   options.choice(OPT_VISIBILITY, VISIBILITY_TEXT, list(VISIBILITY_CHOICES),
-    DEFAULT_VISIBILITY)
-  options.checkbox(OPT_DELETED, DELETED_TEXT, True)
-  options.checkbox(OPT_IMPLICIT, IMPLICIT_TEXT, False)
-  options.checkbox(OPT_EFFECTS, EFFECTS_TEXT, False)
+    visibility)
+  options.checkbox(OPT_DELETED, DELETED_TEXT, defaults.deleted)
+  options.checkbox(OPT_IMPLICIT, IMPLICIT_TEXT, defaults.implicit_uses)
+  options.checkbox(OPT_EFFECTS, EFFECTS_TEXT, defaults.effects)
 
 def rules_from_options(options):
   return unused.Rules(
     visibility=VISIBILITY_CHOICES.get(options.lookup(OPT_VISIBILITY),
-      unused.VISIBILITY_SHARED),
+      unused.METRIC_RULES.visibility),
     implicit_uses=bool(options.lookup(OPT_IMPLICIT)),
     effects=bool(options.lookup(OPT_EFFECTS)),
     deleted=bool(options.lookup(OPT_DELETED)))
