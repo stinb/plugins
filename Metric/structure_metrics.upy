@@ -1,30 +1,6 @@
+import und_lib.cfg_util as cfg_util
 import und_lib.kind_util as kind_util
 import understand
-
-# Control flow nodes that mark the shape of a statement instead of being a
-# statement themselves. Anything starting with "end-" is also implicit.
-IMPLICIT_KINDS = frozenset([
-  "start",
-  "end",
-  "else",
-  "elsif",
-  "select-else",
-  "else-where",
-  "else-where-cond",
-  "try-else",
-  "while-for-else",
-  "loop",
-  "block-begin",
-  "accept-block-begin",
-  "do-while",
-  "repeat-until",
-  "until",
-  "passive-implicit",
-])
-
-# Labels the control flow graph uses for the branch not taken. Languages
-# differ, so accept both spellings.
-FALSE_LABELS = frozenset(["no", "false"])
 
 metDict = {
   "CountUnreachableStmt" : "Unreachable Statements",
@@ -43,7 +19,8 @@ def description(id):
     <p>A statement is unreachable when no path through the function's control
     flow graph arrives at it. Structural nodes such as <code>else</code> and
     <code>end if</code> are not counted, so the value is a count of statements
-    rather than of control flow nodes.</p>
+    rather than of control flow nodes. Neither is a stray semicolon, such as
+    one left after a macro that ends in a block.</p>
 
     <p>Values inside conditions are not evaluated, so a branch guarded by a
     condition that is always false still counts as reachable. Only code
@@ -160,68 +137,8 @@ def value(metric, ent):
   if id == "CountDanglingElseIf":
     return dangling_else_if_chains(ent)
 
-def is_implicit(kind):
-  """
-  True if a control flow node marks the shape of a statement instead of
-  being a statement itself.
-  """
-  return kind in IMPLICIT_KINDS or kind.startswith("end-")
-
 def unreachable_statements(ent):
-  cfg = ent.control_flow_graph()
-  if not cfg:
-    return
-  start = cfg.start()
-  if not start:
-    return
-
-  reached = set()
-  toVisit = [start]
-  while toVisit:
-    node = toVisit.pop()
-    if node in reached:
-      continue
-    reached.add(node)
-    toVisit.extend(node.children())
-
-  count = 0
-  for node in cfg.nodes():
-    if node not in reached and not is_implicit(node.kind()):
-      count += 1
-  return count
-
-def false_branch(node):
-  """
-  Return the child a conditional falls through to when its condition fails,
-  or None if the graph does not label the branches.
-  """
-  for child in node.children():
-    label = node.child_label(child)
-    if label and label.lower() in FALSE_LABELS:
-      return child
-  return None
-
-def is_else_if(lexer, innerIf):
-  """
-  True if the conditional inside an else is written "else if" rather than
-  opening a block, as in "else { if (x) ... }" or Pascal's "else begin if".
-  The control flow graph is the same shape either way, so the source is the
-  only thing that tells them apart.
-  """
-  line = innerIf.line_begin()
-  if not lexer or line is None:
-    return False
-
-  # An else and its if are usually on one line, but allow for a wrapped one.
-  previous = None
-  for lexeme in lexer.lexemes(max(1, line - 2), line):
-    if lexeme.token() in ("Whitespace", "Newline", "Comment"):
-      continue
-    if (lexeme.text().lower() == "if" and lexeme.line_begin() == line and
-        previous is not None and previous.text().lower() == "else"):
-      return True
-    previous = lexeme
-  return False
+  return len(cfg_util.unreachable_nodes(ent))
 
 def dangling_else_if_chains(ent):
   cfg = ent.control_flow_graph()
@@ -253,7 +170,7 @@ def dangling_else_if_chains(ent):
     hasElse = False
     current = node
     while True:
-      nxt = false_branch(current)
+      nxt = cfg_util.false_branch(current)
       if not nxt:
         break
 
@@ -270,7 +187,7 @@ def dangling_else_if_chains(ent):
         # if to close straight into this one rather than into more statements.
         children = nxt.children()
         if (len(children) == 1 and children[0].kind() == "if"
-            and is_else_if(lexer(), children[0])):
+            and cfg_util.is_else_if(lexer(), children[0])):
           branches += 1
           current = children[0]
           continuations.add(current)
