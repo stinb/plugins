@@ -1,8 +1,8 @@
 package body Test is
 
-   function Checked_Inst is new Ada.Unchecked_Conversion (Source => Integer, Target => Color);    -- UndCC_Valid
-   function Unchecked_Inst is new Ada.Unchecked_Conversion (Source => Integer, Target => Color);  -- UndCC_Valid
-   function Rec_Inst is new Ada.Unchecked_Conversion (Source => Integer, Target => Rec);           -- UndCC_Valid
+   function Checked_Inst is new Ada.Unchecked_Conversion (Source => Integer, Target => Color);    -- UndCC_Violation(alias)
+   function Unchecked_Inst is new Ada.Unchecked_Conversion (Source => Integer, Target => Color);  -- UndCC_Violation(alias)
+   function Rec_Inst is new Ada.Unchecked_Conversion (Source => Integer, Target => Rec);           -- UndCC_Violation(alias)
 
    procedure Do_Something (N : Integer) is
       C1 : Color;
@@ -15,7 +15,7 @@ package body Test is
          null;
       end if;
 
-      C2 := Unchecked_Inst (N);  -- UndCC_Violation
+      C2 := Unchecked_Inst (N);  -- UndCC_Violation(default)
 
       R1 := Rec_Inst (N);  -- UndCC_Valid
 
@@ -30,8 +30,8 @@ package body Test is
 
    package body More_Cases is
 
-      function Local_Inst is new Ada.Unchecked_Conversion (Source => Integer, Target => Color);  -- UndCC_Valid
-      function Local_Alias (S : Integer) return Color renames Local_Inst;
+      function Local_Inst is new Ada.Unchecked_Conversion (Source => Integer, Target => Color);  -- UndCC_Violation(alias)
+      function Local_Alias (S : Integer) return Color renames Local_Inst;  -- UndCC_Violation(alias)
 
       procedure Consume (C : Color) is
       begin
@@ -45,9 +45,9 @@ package body Test is
             null;
          end if;
 
-         Via_Alias := Local_Alias (N);  -- UndCC_Violation
+         Via_Alias := Local_Alias (N);  -- UndCC_Violation(default)
 
-         Consume (Local_Inst (N));  -- UndCC_Violation
+         Consume (Local_Inst (N));  -- UndCC_Violation(default)
       end Run;
 
    end More_Cases;
@@ -65,7 +65,7 @@ package body Test is
 
    package body Priv_Target_Demo is
 
-      function Uc_Priv_Rec is new Ada.Unchecked_Conversion (Source => Integer, Target => Priv_Rec);  -- UndCC_Valid
+      function Uc_Priv_Rec is new Ada.Unchecked_Conversion (Source => Integer, Target => Priv_Rec);  -- UndCC_Violation(alias)
 
       procedure Run (N : Integer) is
          Result : Priv_Rec;
@@ -86,11 +86,11 @@ package body Test is
    package body Alt_Naming_Demo is
       use Ada;
 
-      function unqualified_inst is new unchecked_conversion (Source => Integer, Target => Color);
+      function unqualified_inst is new unchecked_conversion (Source => Integer, Target => Color);  -- UndCC_Violation(alias)
 
       function Get_Color (N : Integer) return Color is
       begin
-         return unqualified_inst (N);  -- UndCC_Violation
+         return unqualified_inst (N);  -- UndCC_Violation(default)
       end Get_Color;
 
    end Alt_Naming_Demo;
@@ -108,14 +108,14 @@ package body Test is
 
    package body Priv_Variants_Demo is
 
-      function Uc_Scalar is new Ada.Unchecked_Conversion (Source => Integer, Target => Priv_Scalar);  -- UndCC_Valid
-      function Uc_Access is new Ada.Unchecked_Conversion (Source => Integer, Target => Priv_Access);  -- UndCC_Valid
+      function Uc_Scalar is new Ada.Unchecked_Conversion (Source => Integer, Target => Priv_Scalar);  -- UndCC_Violation(alias)
+      function Uc_Access is new Ada.Unchecked_Conversion (Source => Integer, Target => Priv_Access);  -- UndCC_Violation(alias)
 
       procedure Run (N : Integer) is
          S : Priv_Scalar;
          A : Priv_Access;
       begin
-         S := Uc_Scalar (N);  -- UndCC_Violation
+         S := Uc_Scalar (N);  -- UndCC_Violation(default)
          A := Uc_Access (N);  -- UndCC_Valid
          null;
       end Run;
