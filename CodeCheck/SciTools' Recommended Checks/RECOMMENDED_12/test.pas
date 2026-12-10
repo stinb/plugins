@@ -20,7 +20,7 @@ end;
 destructor TFoo.Destroy;
 begin
   exit;
-  Writeln(1); (* UndCC_FalseNeg *)
+  Writeln(1); (* UndCC_Violation *)
 end;
 procedure TFoo.M(a: integer);
 begin

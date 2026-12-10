@@ -30,3 +30,8 @@ enum light next_light ( enum light c )
   res = c; /* UNDCC_Violation - this statement is
               * certainly unreachable */
 }
+
+void noLocals(void) {
+  return;
+  foo();             /* UndCC_Violation */
+}

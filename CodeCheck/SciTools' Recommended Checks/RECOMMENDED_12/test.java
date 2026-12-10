@@ -36,4 +36,9 @@ class T {
       System.out.println("outer");
     }
   }
+
+  void noLocals() {
+    return;
+    System.out.println(1);   // UndCC_Violation
+  }
 }
