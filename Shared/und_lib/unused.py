@@ -294,7 +294,6 @@ def is_unused_local_reference(ref, lexers, rules):
   and the declaration was written in the source."""
   var = ref.ent()
   return (is_written_name(file_lexer(ref.file(), lexers), ref) and
-    passes_visibility(var, rules, lambda var: True) and
     is_unused_local_variable(var, lexers, rules))
 
 def is_unused_local_variable(var, lexers=None, rules=METRIC_RULES):
@@ -1067,11 +1066,18 @@ def is_written_name(lex, ref):
   lexeme = lex.lexeme(ref.line(), ref.column())
   if not lexeme:
     return False
+  name = ref.ent().name()
   text = lexeme.text()
-  if text == "operator":
-    nxt = lexeme.next(ignore_whitespace=True, ignore_comments=True)
-    text += nxt.text() if nxt else ""
-  return text == ref.ent().name()
+  if text != "operator" or name == text:
+    return text == name
+  # An operator's name spans several tokens, as in "operator()" or
+  # "operator int *"; compare without spaces.
+  want = name.replace(" ", "")
+  text = ""
+  while lexeme and len(text) < len(want):
+    text += lexeme.text().replace(" ", "")
+    lexeme = lexeme.next(ignore_whitespace=True, ignore_comments=True)
+  return text == want
 
 def has_limited_visibility(func):
   """True if only code in the project could call func, so finding no callers
