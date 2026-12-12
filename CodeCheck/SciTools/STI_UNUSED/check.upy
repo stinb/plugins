@@ -10,18 +10,13 @@
 #
 
 import understand
-from special_member_function import is_special_member_function
+import und_lib.unused as unused
+import und_lib.unused_code as unused_code
 
 ERR_FMT = 'Remove unused {} `{}`'
 
 ENT_KINDS = 'function ~virtual,object'
 REF_KINDS = 'declare ~implicit ~delete,define'
-
-SET_KINDS = 'setby ~init,modifyby'
-USE_KINDS = 'callby,useby,deref setby,deref modifyby,specializeby'
-
-OPT_ALLOW_INTERFACE_ENTITIES = 'allow_interface_entities'
-OPT_ALLOW_DELETED_ENTITIES = 'allow_deleted_entities'
 
 def ids():
     return ('STI_UNUSED', 'CPP_U010')
@@ -65,12 +60,26 @@ represent dead code that is no longer meaningful. Dead code complicates and
 obscures the true meaning of related code. It also imposes a maintenance
 burden when it's unclear if the code is actually used or not.</p>
 
-<p>By default, unused "interface" entities are not reported. These are
-entities declared in a header file that are not private.</p>
+<p><b>Allow entities that other code could use</b> sets how visible an unused
+entity can be and still be reported. <i>None</i> reports every unused entity.
+<i>Those with a shared declaration</i>, the default, leaves out one that isn't
+private and is declared or defined in a header file, because code outside the
+project may use it. <i>All without limited visibility</i> reports only
+entities that code outside the project couldn't use, such as private members,
+static functions and variables, and anything in an unnamed namespace.</p>
 
-<p>By default, unused "deleted" entities are not reported. These are special
-member functions that are declared private and don't have any definition.
-Explicitly deleted special member functions are ignored unconditionally.</p>
+<p><b>Allow "deleted" entities</b> leaves out a private special member
+function that's declared and never defined, the way to delete one before
+C++11. <b>Allow constructors, operators and template members</b> leaves them
+out because they're often called with no recorded call, such as from a
+template. <b>Allow objects whose creation or destruction has an effect</b>
+leaves out a local or member whose class has a destructor, such as a scope
+guard, a global whose creation runs code, and a volatile object.</p>
+
+<p>The Unused Code Report has the same options, and set the same way, it
+lists the entities this check reports. The unused-code metrics, such as
+Unused Functions and Unused Local Variables, use the same rules with stricter
+settings, such as leaving out anything code outside the project could use.</p>
 
 <p>Violations can be suppressed by casting to void, or by annotating with the
 [[maybe_unused]] attribute or one of the equivalent compiler-specific
@@ -99,11 +108,12 @@ def test_entity(file):
 def test_language(language):
     return language == 'C++'
 
+# The check's defaults predate the shared options, so they stay as they were.
+CHECK_DEFAULTS = unused.Rules(visibility=unused.VISIBILITY_SHARED,
+    implicit_uses=False, effects=False, deleted=True)
+
 def define_options(check):
-    check.option().checkbox(
-        OPT_ALLOW_INTERFACE_ENTITIES, 'Allow "interface" entities', True)
-    check.option().checkbox(
-        OPT_ALLOW_DELETED_ENTITIES, 'Allow "deleted" entities', True)
+    unused_code.define_options(check.option(), CHECK_DEFAULTS)
 
 def check(check, file):
     try:
@@ -111,68 +121,30 @@ def check(check, file):
     except understand.UnderstandError:
         return
 
-    opt_interface = check.option().lookup(OPT_ALLOW_INTERFACE_ENTITIES)
-    opt_deleted = check.option().lookup(OPT_ALLOW_DELETED_ENTITIES)
+    rules = unused_code.rules_from_options(check.option())
+    lexers = {file: lexer}
+
+    dead = {}
     for ref in file.filerefs(REF_KINDS, ENT_KINDS):
         ent = ref.ent()
-        if not is_ent_dead(ent):
+        if ent not in dead:
+            dead[ent] = is_unused(ent, lexers, rules)
+        if not dead[ent] or not unused.is_written_name(lexer, ref):
             continue
 
-        # Skip decls that weren't written in the source.
-        if ent_name(lexer, ref) != ent.name():
-            continue
-
-        # Skip "interface" entities.
-        if opt_interface and is_interface_entity(ent):
-            continue
-
-        # Skip unimplemented private special member functions.
-        if (opt_deleted and is_special_member_function(ent) and
-            ent.kind().check('private') and not ent.refs('definein')):
-            continue
-
-        line = ref.line()
         text = ERR_FMT.format(ent.kind().name().lower(), ent.name())
-        violation = check.violation(ent, file, line, ref.column(), text)
+        check.violation(ent, file, ref.line(), ref.column(), text)
 
-def is_ent_dead(ent):
-    # The entity is used.
-    for ref in ent.refs(USE_KINDS):
-        if ref.ent() != ent:
-            return False
-
-    # The entity is set by reference.
-    type = ent.type()
-    if type and type.endswith('&') and ent.refs(SET_KINDS):
-        return False
-
-    # The entity is a main function.
-    if ent.kind().check('function') and ent.name() == 'main':
-        return False
-
-    return True
-
-def is_interface_entity(ent):
-    if ent.kind().check('private'):
-        return False
-
-    # The entity is not defined/declared in a header file.
-    refs = ent.refs('definein,declarein')
-    if not [ref for ref in refs if ref.file().kind().check('header file')]:
-        return False
-
-    return True
-
-def ent_name(lexer, ref):
-    lexeme = lexer.lexeme(ref.line(), ref.column())
-    if not lexeme:
-        return ''
-
-    if lexeme.text() != 'operator':
-        return lexeme.text()
-
-    next = lexeme.next(True, True)
-    if not next:
-        return ''
-
-    return lexeme.text() + next.text()
+def is_unused(ent, lexers, rules):
+    kind = ent.kind()
+    if kind.check('function'):
+        return unused.is_unused_function(ent, lexers, rules)
+    if kind.check('member'):
+        return (unused.passes_visibility(
+                    ent, rules, unused.member_has_limited_visibility) and
+                unused.is_unused_member_variable(ent, lexers, rules))
+    if kind.check('global'):
+        return (unused.passes_visibility(
+                    ent, rules, unused.global_has_limited_visibility) and
+                unused.is_unused_global_variable(ent, lexers, rules))
+    return unused.is_unused_local_variable(ent, lexers, rules)
