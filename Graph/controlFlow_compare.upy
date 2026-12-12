@@ -1,0 +1,254 @@
+import difflib
+import understand
+
+def name():
+  return 'Control Flow'
+
+def is_enabled_by_default():
+  return True
+
+def style():
+  return 'Compare (Classic)'
+
+def description():
+  return '''<p>Compare a function's control flow between two versions of the project, in one diagram: statements and branches are colored by whether they were added, removed, or changed.</p>
+
+    <p>The comparison version comes from the project's comparison database,
+    which can be an older analysis or one Understand builds from a Git commit
+    (<b>Compare &rarr; Comparison Projects &rarr; New Git Project</b>, or
+    <code>und create -gitcommit</code>). That makes it useful for code review:
+    open the function changed by a commit and see which paths were added or
+    removed without reading two graphs side by side.</p>
+
+    <p>This plugin is also a short example of writing your own comparison graph
+    with the Python API. It builds the control flow graph from each database,
+    lines the nodes up by kind and source text with Python's
+    <code>difflib</code>, and draws the union of both graphs.</p>
+
+    <p>See also the <a href="und://plugin/graph/Control%20Flow-Classic">
+    classic</a> graph and the <a href="und://plugin/graph/Butterfly-Compare%20(Classic)">
+    Butterfly Compare</a> graph for call trees.</p>
+  '''
+
+def tags():
+  return [
+    'Target: Functions',
+    'Language: Any',
+    'Customize',
+  ]
+
+colors = ("#4e8cb9", "#afd870", "#e45721")
+kBoth = -1
+kMod = 0
+kNew = 1
+kOld = 2
+
+# Structural nodes that carry no source of their own, as in the Mermaid
+# Control Flow plugin. Edges are drawn through them to the next visible node.
+FILTERED_KINDS = {
+  "do-while", "end-case", "loop", "end-switch", "end-block", "end-try",
+  "end-select", "else-where", "end-where", "end-do", "repeat-until",
+  "end-with-do", "do", "passive-implicit", "else", "end-if", "end-loop",
+}
+
+SHAPES = {
+  "if": "diamond", "elsif": "diamond", "exit-when": "diamond",
+  "while": "ellipse", "while-for": "ellipse", "for": "ellipse",
+  "do-while": "ellipse", "end-do-while": "ellipse", "do-until": "ellipse",
+  "switch": "octagon", "case": "octagon", "select-case": "octagon",
+  "start": "plaintext", "end": "plaintext",
+}
+
+ALL_CHILDREN = understand.CFNode_Normal | understand.CFNode_Deferred
+
+
+def test_entity(entity):
+  return entity.control_flow_graph() is not None
+
+def init(graph, entity):
+  graph.options().checkbox("Edge Labels", "Edge Labels", True)
+  graph.options().checkbox("Background Colors", "Background Colors", True)
+
+  graph.legend().define("refBoth", "arrow", "Flow in Both", "", "", 0, 0)
+  graph.legend().define("refNew", "arrow", "Added Flow", colors[kNew], colors[kNew], 1, 0)
+  graph.legend().define("refOld", "arrow", "Removed Flow", colors[kOld], colors[kOld], 2, 0)
+  graph.legend().define("nodeBoth", "rectangle", "Statement in Both", "", "", 0, 1)
+  graph.legend().define("nodeMod", "rectangle", "Changed Statement", "", colors[kMod], 1, 1)
+  graph.legend().define("nodeNew", "rectangle", "Added Statement", "", colors[kNew], 2, 1)
+  graph.legend().define("nodeOld", "rectangle", "Removed Statement", "", colors[kOld], 3, 1)
+
+def draw(graph, entity):
+  cmp_db = graph.db().comparison_db()
+  if not cmp_db:
+    return
+
+  graph.default("shape", "box", "node")
+  graph.default("labeljust", "l", "node")
+
+  background = graph.options().lookup("Background Colors")
+  for status, key in ((kMod, "nodeMod"), (kNew, "nodeNew"), (kOld, "nodeOld")):
+    graph.legend().set(key, "fillcolor" if background else "color", colors[status])
+    graph.legend().set(key, "color" if background else "fillcolor", "")
+
+  cur = FlowSide(entity)
+  cmp_ent = cmp_db.lookup_uniquename(entity.uniquename())
+  cmp = FlowSide(cmp_ent) if cmp_ent else FlowSide(None)
+
+  cur_status, cmp_status, cmp_to_cur = match_nodes(cur, cmp)
+
+  # One graph node per current node, plus one per removed node. A matched
+  # compare node shares its current node's graph node.
+  gnodes = {}
+  for node in cur.nodes:
+    gnodes[("cur", node)] = make_node(graph, cur, node, cur_status[node], background)
+  for node in cmp.nodes:
+    if node in cmp_to_cur:
+      gnodes[("cmp", node)] = gnodes[("cur", cmp_to_cur[node])]
+    else:
+      gnodes[("cmp", node)] = make_node(graph, cmp, node, kOld, background)
+
+  # Union of both edge sets, keyed by graph node pair and label.
+  edges = {}
+  for side, tag, status in ((cur, "cur", kNew), (cmp, "cmp", kOld)):
+    for tail, head, label in side.edges():
+      key = (gnodes[(tag, tail)], gnodes[(tag, head)], label)
+      edges[key] = kBoth if key in edges and edges[key] != status else status
+
+  edge_labels = graph.options().lookup("Edge Labels")
+  for (tail, head, label), status in edges.items():
+    edge = graph.edge(tail, head)
+    if edge_labels and label:
+      edge.set("label", label)
+    if status != kBoth:
+      edge.set("color", colors[status])
+      edge.set("penwidth", "2")
+
+
+class FlowSide:
+  """The visible control flow nodes of one version of a function."""
+
+  def __init__(self, ent):
+    self.ent = ent
+    self.nodes = []
+    self.file = None
+    self.lexer = None
+    if not ent or not ent.control_flow_graph():
+      return
+
+    defrefs = ent.refs("definein,body declarein")
+    if defrefs:
+      self.file = defrefs[0].file()
+      self.lexer = self.file.lexer(False)
+
+    self.nodes = [n for n in ent.control_flow_graph().nodes()
+                  if n.kind() not in FILTERED_KINDS]
+    self.visible_set = set(self.nodes)
+    self.lines = {n: self.source_lines(n) for n in self.nodes}
+
+  def key(self, node):
+    # Whitespace and comments are already dropped by source_lines, so
+    # reformatting a statement doesn't count as a change.
+    return (node.kind(), "".join(self.lines[node]).replace(" ", ""))
+
+  def source_lines(self, node):
+    if node.kind() in ("start", "end"):
+      return [node.kind()]
+    if not (self.lexer and node.line_begin() and node.line_end()):
+      return [node.kind()]
+
+    lines = []
+    line = ""
+    lexeme = self.lexer.lexeme(node.line_begin(), node.column_begin())
+    while lexeme and lexeme.line_begin() <= node.line_end():
+      if lexeme.line_begin() == node.line_end() and lexeme.column_begin() > node.column_end():
+        break
+      token = lexeme.token()
+      if token == "Newline":
+        if line.strip():
+          lines.append(line.strip())
+        line = ""
+      elif token == "Whitespace":
+        line += " "
+      elif token != "Comment":
+        line += lexeme.text()
+      lexeme = lexeme.next()
+    if line.strip():
+      lines.append(line.strip())
+    return lines or [node.kind()]
+
+  def visible(self, node):
+    found = []
+    queue = [node]
+    seen = set()
+    while queue:
+      child = queue.pop(0)
+      if child in seen:
+        continue
+      seen.add(child)
+      if child in self.visible_set:
+        found.append(child)
+      else:
+        queue.extend(child.children(ALL_CHILDREN))
+    return found
+
+  def edges(self):
+    for node in self.nodes:
+      for child in node.children(ALL_CHILDREN):
+        label = node.child_label(child) or ""
+        for head in self.visible(child):
+          yield node, head, label
+
+
+def match_nodes(cur, cmp):
+  """Line up the two node lists like a text diff.
+
+  Nodes with the same kind and source text match. Inside a replaced block,
+  nodes of the same kind with mostly the same text are paired as changed
+  statements; the rest are added (current only) or removed (compare only).
+  """
+  cur_status = {n: kNew for n in cur.nodes}
+  cmp_status = {n: kOld for n in cmp.nodes}
+  cmp_to_cur = {}
+
+  matcher = difflib.SequenceMatcher(None,
+    [cur.key(n) for n in cur.nodes], [cmp.key(n) for n in cmp.nodes], autojunk=False)
+  for op, c1, c2, p1, p2 in matcher.get_opcodes():
+    if op == "equal":
+      for a, b in zip(cur.nodes[c1:c2], cmp.nodes[p1:p2]):
+        cur_status[a] = cmp_status[b] = kBoth
+        cmp_to_cur[b] = a
+    elif op == "replace":
+      unpaired = list(cmp.nodes[p1:p2])
+      for a in cur.nodes[c1:c2]:
+        for b in unpaired:
+          if a.kind() == b.kind() and similar(cur.key(a)[1], cmp.key(b)[1]):
+            cur_status[a] = cmp_status[b] = kMod
+            cmp_to_cur[b] = a
+            unpaired.remove(b)
+            break
+  return cur_status, cmp_status, cmp_to_cur
+
+
+def similar(a, b):
+  return difflib.SequenceMatcher(None, a, b).ratio() >= 0.6
+
+
+def make_node(graph, side, node, status, background):
+  label = "\\l".join(line.replace("\\", "\\\\") for line in side.lines[node]) + "\\l"
+  if node.kind() in ("start", "end"):
+    label = side.ent.name() if node.kind() == "start" else "end"
+  gnode = graph.node(label)
+  gnode.set("shape", SHAPES.get(node.kind(), "box"))
+
+  # Removed nodes have no location in the current source, so only current
+  # nodes jump to code.
+  if status != kOld and side.file and node.line_begin():
+    gnode.sync(side.file.longname(), node.line_begin(), node.column_begin())
+
+  if status != kBoth:
+    if background:
+      gnode.set("style", "filled")
+      gnode.set("fillcolor", colors[status])
+    else:
+      gnode.set("color", colors[status])
+  return gnode
