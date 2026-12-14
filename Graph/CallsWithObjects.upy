@@ -1,3 +1,4 @@
+import und_lib.kind_util as kind_util
 
 def name():
   return 'Calls'
@@ -124,13 +125,9 @@ def tags():
   ]
 
 
-ent_filter = ("function ~unknown ~unresolved,"
-              "method ~unknown ~unresolved,"
-              "procedure ~unknown ~unresolved,"
-              "vhdl process, vhdl architecture,"
-              "cobol paragraph, cobol section,"
-              "Fortran Subroutine"
-             )
+# A call through a Fortran type-bound procedure is to its binding.
+ent_filter = (kind_util.FUNCTION_LIKE_KIND_STR +
+  ", fortran procedure ~pointer ~unresolved")
 ref_filter = "call, cobol perform, cobol goto"
 
 def test_entity(entity):
@@ -203,8 +200,10 @@ def draw(graph, entity):
 
 def global_edges(graph, visited, nodes, ent, refkindstr, color):
   tail = grab_node(graph,nodes,ent)
-  for ref in ent.refs(refkindstr,"global object, fortran variable ~local",True):
+  for ref in ent.refs(refkindstr,kind_util.OBJECT_KIND_STR_WITH_UNRESOLVED,True):
     headEnt = ref.ent()
+    if not is_global(headEnt):
+      continue
     if graph.options().lookup("References") == "Simple" and headEnt in visited:
       continue
     visited.add(headEnt)
@@ -214,11 +213,19 @@ def global_edges(graph, visited, nodes, ent, refkindstr, color):
       edge.set("label", ref.kindname())
       edge.sync(ref)
 
+def is_global(ent):
+  # An unknown variable, such as a member of a type the parser couldn't
+  # find, has no parent to show where it's declared, and a predefined one,
+  # such as Pascal's True, isn't state the program shares.
+  return (kind_util.object_scope(ent) == "global" and
+    not ent.kind().check("unknown") and
+    not ent.kind().check(kind_util.PREDEFINED_OBJECT_KIND_STR))
+
 def grab_node(graph, nodes, ent):
   if ent in nodes:
     node = nodes[ent]
   else:
-    if ent.kind().check("global object, fortran variable ~local"):
+    if is_global(ent):
       # Global Object Style
       node = graph.node(ent.name(), ent)
       node.set("shape","oval")

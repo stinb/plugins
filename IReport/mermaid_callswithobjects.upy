@@ -1,3 +1,4 @@
+import und_lib.kind_util as kind_util
 
 def name():
   """
@@ -34,13 +35,9 @@ def tags():
   ]
 
 
-ent_filter = ("function ~unknown ~unresolved,"
-              "method ~unknown ~unresolved,"
-              "procedure ~unknown ~unresolved,"
-              "vhdl process, vhdl architecture,"
-              "cobol paragraph, cobol section,"
-              "Fortran Subroutine"
-             )
+# A call through a Fortran type-bound procedure is to its binding.
+ent_filter = (kind_util.FUNCTION_LIKE_KIND_STR +
+  ", fortran procedure ~pointer ~unresolved")
 ref_filter = "call, cobol perform, cobol goto"
 
 def test_entity(entity):
@@ -122,8 +119,10 @@ def generate(report, entity, pageId):
 
 def global_edges(report, visited, nodes, ent, refkindstr):
   tail = grab_node(report,nodes,ent)
-  for ref in ent.refs(refkindstr,"global object, fortran variable ~local",True):
+  for ref in ent.refs(refkindstr,kind_util.OBJECT_KIND_STR_WITH_UNRESOLVED,True):
     headEnt = ref.ent()
+    if not is_global(headEnt):
+      continue
     if report.options().lookup("References") == "Simple" and headEnt in visited:
       continue
     visited.add(headEnt)
@@ -134,13 +133,21 @@ def global_edges(report, visited, nodes, ent, refkindstr):
 
     report.print("    {tail}-->{label}{head}\n".format(tail=tail, label=lbl, head=head))
 
+def is_global(ent):
+  # An unknown variable, such as a member of a type the parser couldn't
+  # find, has no parent to show where it's declared, and a predefined one,
+  # such as Pascal's True, isn't state the program shares.
+  return (kind_util.object_scope(ent) == "global" and
+    not ent.kind().check("unknown") and
+    not ent.kind().check(kind_util.PREDEFINED_OBJECT_KIND_STR))
+
 def grab_node(report, nodes, ent):
   if ent in nodes:
     return nodes[ent]
 
   label=""
   shape=""
-  if ent.kind().check("global object, fortran variable ~local"):
+  if is_global(ent):
     label = ent.name()
     shape="shape: \"stadium\"," # closest to oval that mermaid supports
   else:

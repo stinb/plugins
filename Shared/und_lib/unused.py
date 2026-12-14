@@ -26,19 +26,15 @@ READ_REF_KINDS = ("useby, addr useby, callby, mapby, waitby,"
 # write.
 MEMBER_ACCESS = frozenset([".", "->", "?.", "[", "^", "%"])
 
-# A Pascal unit's variables are Global kinds whose scope is the unit, which
-# counts as a function kind, and its old-style object types are Object kinds.
-# Pascal constants declared in a unit's implementation section or in a
-# routine are Local kinds; a resourcestring is read by translation tools.
-# VHDL signals and constants are local to their architecture, block or
-# process.
-LOCAL_VARIABLE_KIND_STR = ("object ~parameter ~global ~type ~unknown ~unresolved,"
-  "variable ~parameter ~global ~type ~unknown ~unresolved,"
-  "pascal const local ~parameter ~resourcestring ~unknown ~unresolved,"
-  "vhdl signal ~unknown ~unresolved, vhdl constant ~generic ~unknown ~unresolved")
-
-# Scopes a local can belong to besides functions.
-LOCAL_SCOPE_KIND_STR = kind_util.FUNCTION_KIND_STR + ", vhdl block"
+# Objects that aren't reported: a Pascal resourcestring is read by
+# translation tools, an Ada task or protected object runs or is entered
+# without being read, an Ada external object is defined outside the
+# project, and reading or writing a property can run its accessors, or
+# implement an interface. Parameters are reported by none of these
+# functions; a C++ template's non-type parameters are counted as locals.
+SKIPPED_OBJECT_KIND_STR = ("pascal resourcestring, ada task, ada protected,"
+  "ada external, unknown, basic property, csharp property, pascal property,"
+  "c objc property, python attribute property")
 
 ENUMERATOR_KIND_STR = ("c enumerator ~unknown ~unresolved,"
   "pascal enumerator local ~unknown ~unresolved,"
@@ -50,26 +46,6 @@ ADA_EXCEPTION_KIND_STR = "ada exception ~object ~unknown ~unresolved"
 # representation clause names a literal without using it.
 ADA_USE_KINDS = ("useby, refby ~representation, raiseby, handleby, renameby,"
   "instanceof copy, instance copy")
-
-GLOBAL_VARIABLE_KIND_STR = "c object global ~unknown ~unresolved"
-UNDEFINED_GLOBAL_VARIABLE_KIND_STR = "c object global unresolved ~unknown"
-
-# Ada objects, which are package-level when their scope isn't a subprogram.
-# An object in a package body is a Local kind, so locals can't be excluded by
-# kind. Tasks and protected objects run or are entered without being read,
-# and an external object is defined outside the project.
-ADA_GLOBAL_VARIABLE_KIND_STR = ("ada object ~parameter ~task ~protected"
-  " ~external ~unknown ~unresolved")
-
-MEMBER_VARIABLE_KIND_STR = ("member object ~unknown ~unresolved,"
-  "member variable ~unknown ~unresolved, member field ~unknown ~unresolved,"
-  "pascal field ~unknown ~unresolved, ada component ~unknown ~unresolved,"
-  "fortran variable component ~unknown ~unresolved")
-
-# Fortran module variables, including named constants. Variables declared in
-# a subprogram are locals.
-FORTRAN_GLOBAL_VARIABLE_KIND_STR = ("fortran variable ~component ~local"
-  " ~unknown ~unresolved")
 
 # Ada aspects that map an object onto hardware or make every access to it
 # observable.
@@ -150,11 +126,12 @@ VIRTUAL_KIND_STR = ("virtual, basic overridable, basic mustoverride,"
 # Tokens to read through a Visual Basic method heading looking for Handles.
 MAX_HEADING_LEXEMES = 200
 
-# Lambdas and unnamed functions are used where they're written, Ada tasks
-# and protected objects run or are entered without being called, a Fortran
+# Lambdas, Rust closures and unnamed functions are used where they're
+# written, Ada tasks and protected objects run or are entered without being
+# called, a Fortran
 # main program or block data unit is linked in rather than called, a VHDL
 # process runs concurrently, and a VHDL architecture is bound to its entity.
-SKIPPED_FUNCTION_KINDS = ("lambda, unnamed, ada task, ada protected,"
+SKIPPED_FUNCTION_KINDS = ("lambda, unnamed, rust closure, ada task, ada protected,"
   "fortran main, fortran block data, vhdl process, vhdl architecture")
 
 # How much visibility outside its own file an unused entity can have and still
@@ -253,41 +230,65 @@ def unused_variables(file, lexers=None, rules=METRIC_RULES):
 def unused_local_variables(file, lexers=None, rules=METRIC_RULES):
   """Return the define or declare reference of each local variable in file
   that nothing reads."""
-  result = []
-  seen = set()
   if lexers is None:
     lexers = {}
-  for ref in file.filerefs("define, declare", LOCAL_VARIABLE_KIND_STR, True):
-    var = ref.ent()
-    if var in seen:
-      continue
-    seen.add(var)
-    # filerefs also returns globals and members; only a function's locals are
-    # wanted, and a C++ template's non-type parameters, which only the
-    # template can use.
-    if not (ref.scope().kind().check(LOCAL_SCOPE_KIND_STR) or
-        var.kind().check("c templateparameter")):
-      continue
-    if is_unused_local_reference(ref, lexers, rules):
-      result.append(ref)
-  return result
+  return [ref for ref in object_refs(file.filerefs("define, declare",
+      kind_util.OBJECT_KIND_STR_WITH_UNRESOLVED))
+    if is_local(ref.ent()) and is_unused_local_reference(ref, lexers, rules)]
 
 def unused_function_local_variables(func, lexers=None, rules=METRIC_RULES):
   """Return the define or declare reference of each local variable of func
   that nothing reads."""
-  result = []
-  seen = set()
   if lexers is None:
     lexers = {}
-  # Declarations can be seen more than once, such as an Ada variable declared
-  # in both a specification and a body.
-  for ref in func.refs("define, declare", LOCAL_VARIABLE_KIND_STR, True):
-    if ref.ent() in seen:
+  return [ref for ref in object_refs(func.refs("define, declare",
+      kind_util.OBJECT_KIND_STR_WITH_UNRESOLVED))
+    if is_local(ref.ent()) and is_unused_local_reference(ref, lexers, rules)]
+
+def object_refs(refs):
+  """
+  Return one of refs for each object they define or declare, preferring a
+  define, such as a C global's definition over its extern declaration. An
+  Ada object can be declared in both a specification and a body. Skipped
+  kinds, and unresolved objects other than C and C++ globals, are left out,
+  as are objects of a scope the project doesn't define, such as the result
+  of a Fortran interface body for an external function.
+  """
+  found = {}
+  for ref in refs:
+    var = ref.ent()
+    if var.kind().check(SKIPPED_OBJECT_KIND_STR):
       continue
-    seen.add(ref.ent())
-    if is_unused_local_reference(ref, lexers, rules):
-      result.append(ref)
-  return result
+    if var.kind().check("unresolved") and var.language() != "C++":
+      continue
+    parent = var.parent()
+    if parent and parent.kind().check("unresolved"):
+      continue
+    first = found.get(var)
+    if first is None or (ref.kind().check("define") and
+        not first.kind().check("define")):
+      found[var] = ref
+  return list(found.values())
+
+def is_local(var):
+  """True for a local variable, or for a C++ template's non-type parameter,
+  which only the template can use."""
+  return (kind_util.object_scope(var) == "local" or
+    var.kind().check("c templateparameter"))
+
+def is_reported_object(var, scope):
+  """True if var is a global or member of the given scope that isn't a
+  parameter, such as a VHDL port or an Ada generic's formal object, which are
+  interfaces."""
+  if (kind_util.object_scope(var) != scope or
+      var.kind().check(kind_util.PARAMETER_KIND_STR)):
+    return False
+  # A JavaScript property outside a class is usually one assigned to an
+  # object, such as a request's headers, rather than a declared field.
+  if scope == "member" and var.language() == "Web":
+    parent = var.parent()
+    return bool(parent) and parent.kind().check(kind_util.CLASS_KIND_STR)
+  return True
 
 def is_unused_local_reference(ref, lexers, rules):
   """True if nothing reads the local variable that ref defines or declares,
@@ -412,36 +413,53 @@ def is_member_write(lex, setref):
 
 def unused_global_variables(file, lexers=None, rules=METRIC_RULES):
   """
-  Return the define or declare reference of each C, C++, Ada or Fortran
-  global variable in file that nothing reads and that rules allow reporting.
+  Return the define or declare reference of each global variable in file
+  that nothing reads and that rules allow reporting.
   """
   if lexers is None:
     lexers = {}
   result = []
-  # An extern declaration of a global the project never defines is an
-  # unresolved entity with only declarations.
-  for ref in file.filerefs("define", GLOBAL_VARIABLE_KIND_STR, True) + \
-      file.filerefs("declare", UNDEFINED_GLOBAL_VARIABLE_KIND_STR, True):
+  for ref in object_refs(file.filerefs("define, declare",
+      kind_util.OBJECT_KIND_STR_WITH_UNRESOLVED)):
     var = ref.ent()
+    if not is_reported_object(var, "global"):
+      continue
+    # A C or C++ global is reported where it's defined, unless the project
+    # never defines it and it has only extern declarations.
+    if (var.language() == "C++" and not ref.kind().check("define") and
+        not var.kind().check("unresolved")):
+      continue
     if (is_written_name(file_lexer(file, lexers), ref) and
-        passes_visibility(var, rules, global_has_limited_visibility) and
-        is_unused_global_variable(var, lexers, rules)):
-      result.append(ref)
-  for ref in file.filerefs("declare", ADA_GLOBAL_VARIABLE_KIND_STR, True):
-    var = ref.ent()
-    if (not ref.scope().kind().check(kind_util.FUNCTION_KIND_STR) and
         passes_visibility(var, rules,
-          lambda var: ada_global_has_limited_visibility(var, ref)) and
-        is_unused_global_variable(var, lexers, rules)):
-      result.append(ref)
-  for ref in file.filerefs("define", FORTRAN_GLOBAL_VARIABLE_KIND_STR, True):
-    var = ref.ent()
-    if (ref.scope().kind().check("module") and
-        is_written_name(file_lexer(file, lexers), ref) and
-        passes_visibility(var, rules, fortran_has_limited_visibility) and
+          lambda var: object_has_limited_visibility(var, ref)) and
         is_unused_global_variable(var, lexers, rules)):
       result.append(ref)
   return result
+
+def object_has_limited_visibility(var, ref):
+  """True if no code outside the project could use global variable var,
+  declared at ref."""
+  language = var.language()
+  if language == "C++":
+    return global_has_limited_visibility(var)
+  if language == "Ada":
+    return ada_global_has_limited_visibility(var, ref)
+  if language == "Fortran":
+    return fortran_has_limited_visibility(var)
+  # One declared in a unit's implementation section is a Local kind.
+  if language == "Pascal":
+    return var.kind().check("local")
+  if language == "Python":
+    name = var.name()
+    return name.startswith("_") and not name.startswith("__")
+  # A VHDL object in a package is visible to other units unless it's
+  # declared only in the package body.
+  if language == "VHDL":
+    parent = var.parent()
+    if not parent or not parent.kind().check("package"):
+      return True
+    return not var.refs("declarein ~body")
+  return False
 
 def fortran_has_limited_visibility(ent):
   """True if ent is private to its Fortran module or is declared inside a
@@ -613,9 +631,11 @@ def unused_member_variables(file, lexers=None, rules=METRIC_RULES):
   if lexers is None:
     lexers = {}
   result = []
-  for ref in file.filerefs("define, declare", MEMBER_VARIABLE_KIND_STR, True):
+  for ref in object_refs(file.filerefs("define, declare",
+      kind_util.OBJECT_KIND_STR)):
     var = ref.ent()
-    if (is_written_name(file_lexer(file, lexers), ref) and
+    if (is_reported_object(var, "member") and
+        is_written_name(file_lexer(file, lexers), ref) and
         passes_visibility(var, rules,
           lambda var: member_has_limited_visibility(var, lexers)) and
         is_unused_member_variable(var, lexers, rules)):
@@ -644,6 +664,12 @@ def member_has_limited_visibility(var, lexers=None):
   if var.kind().check("private ~protected"):
     return True
   parent = var.parent()
+  # A VHDL architecture's signals and constants are visible only inside it.
+  if var.language() == "VHDL":
+    return bool(parent) and parent.kind().check("architecture")
+  if var.language() == "Python":
+    name = var.name()
+    return name.startswith("_") and not name.startswith("__")
   return (var.language() == "C++" and bool(parent) and
     has_member_functions(parent) and is_file_local_scope(parent))
 
