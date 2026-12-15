@@ -3,6 +3,8 @@
 # 2/10/21
 
 import re
+import understand
+import und_lib.unused as unused
 
 ERR1 = 'Unused Local Variable'
 ERR2 = 'Unused Parameter'
@@ -67,36 +69,43 @@ def define_options(check):
     check.option().checkbox("testParameters", 'Also test parameters', True)
 
 def check(check, file):
-    lexer = None
-    entrefs = []
-    if check.option().lookup("testParameters"):
-        entrefs = file.filerefs('define, declare ~formal', 'object local ~member ~unknown ~unresolved, Variable ~Member ~Unknown ~Unresolved, parameter ~unknown ~unresolved', True)
-    else:
-        entrefs = file.filerefs('define, declare ~formal', 'object local ~member ~unknown ~unresolved, Variable ~Member ~Unknown ~Unresolved', True)
+    declared_on_line = {}
+    for ref in file.filerefs('define, declare ~formal', '', False):
+        declared_on_line.setdefault(ref.line(), set()).add(ref.ent())
 
-    for ref in entrefs:
+    for ref in unused.unused_local_variables(file):
+        ent = ref.ent()
+        if ent.name() in ['...', '[unnamed]', '__range']:
+            continue
+        violation = check.violation(ent, ref.file(), ref.line(), ref.column(), ERR1)
+        # Deleting the line is only safe when nothing else refers to the
+        # variable and it is the only one declared there.
+        if (not ent.refs("setby ~init, useby, modifyby, callby")
+                and len(declared_on_line.get(ref.line(), ())) == 1):
+            violation.add_fixit_hint(ref.line(), 1, ref.line() + 1, 1, '')
+
+    if not check.option().lookup("testParameters"):
+        return
+
+    try:
+        lexer = file.lexer()
+    except understand.UnderstandError:
+        return
+    for ref in file.filerefs('define, declare ~formal', 'parameter ~unknown ~unresolved', True):
         if ref.ent().name() in ['...', '[unnamed]', '__range'] or ref.ent().refs("setby ~init, useby ~inactive, modifyby, callby"):
             continue
 
-        if ref.ent().kind().check('Parameter'):
-            violation = check.violation(ref.ent(), ref.file(), ref.line(), ref.column(), ERR2)
+        violation = check.violation(ref.ent(), ref.file(), ref.line(), ref.column(), ERR2)
+        lexeme = lexer.lexeme(ref.line(), ref.column())
+        prevLex = lexeme
 
-            if lexer == None:
-                lexer = file.lexer()
-            lexeme = lexer.lexeme(ref.line(), ref.column())
-            prevLex = lexeme
+        # Find beginning of parameter
+        while prevLex.previous() and prevLex.previous().text() != '(' and prevLex.text() != ',' and prevLex.previous().token() != 'Newline':
+            prevLex = prevLex.previous()
+        nextLex = lexeme
 
-            # Find beginning of parameter
-            while prevLex.previous() and prevLex.previous().text() != '(' and prevLex.text() != ',' and prevLex.previous().token() != 'Newline':
-                prevLex = prevLex.previous()
-            nextLex = lexeme
+        # Find end of parameter
+        while nextLex.next() and nextLex.next().text() != ')' and nextLex.text() != ',' and nextLex.next().token() != 'Newline':
+            nextLex = nextLex.next()
 
-            # Find end of parameter
-            while nextLex.next() and nextLex.next().text() != ')' and nextLex.text() != ',' and nextLex.next().token() != 'Newline':
-                nextLex = nextLex.next()
-
-            violation.add_fixit_hint(prevLex.line_begin(), prevLex.column_begin(), nextLex.line_end(), nextLex.column_end() + 1, '')
-
-        else:
-            violation = check.violation(ref.ent(), ref.file(), ref.line(), ref.column(), ERR1)
-            violation.add_fixit_hint(ref.line(), 1, ref.line() + 1, 1, '')
+        violation.add_fixit_hint(prevLex.line_begin(), prevLex.column_begin(), nextLex.line_end(), nextLex.column_end() + 1, '')
