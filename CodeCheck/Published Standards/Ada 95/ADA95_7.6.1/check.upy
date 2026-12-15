@@ -1,0 +1,204 @@
+ERR1 = "Use a constant or variable, not a literal, for this I/O Name or Form actual"
+
+
+_IO_DIRECT_PACKAGES = frozenset([
+    "ada.text_io",
+    "ada.wide_text_io",
+    "ada.wide_wide_text_io",
+    "ada.streams.stream_io",
+])
+
+_IO_GENERIC_PACKAGES = frozenset([
+    "ada.sequential_io",
+    "ada.direct_io",
+])
+
+
+def ids():
+    return ("ADA95_7.6.1",)
+
+
+def name(id):
+    return {
+        "ADA95_7.6.1": "Published Standards/Ada 95/7.6.1 Name and Form Parameters",
+    }[id]
+
+
+def tags(id):
+    return {
+        "ADA95_7.6.1": [
+            "Language: Ada",
+            "Standard: Ada 95",
+            "Portability",
+        ],
+    }.get(id, [])
+
+
+def detailed_description(id):
+    return {
+        "ADA95_7.6.1": """
+<p><b>Guideline</b></p>
+<p>Use constants and variables as symbolic actuals for the Name and Form
+parameters on the predefined I/O packages. Declare and initialize them
+in an implementation dependency package.</p>
+
+<p><b>Rationale</b></p>
+<p>The format and allowable values of these parameters on the predefined
+I/O packages can vary greatly between implementations. Isolation of
+these values facilitates portability. Not specifying a Form string or
+using a null value does not guarantee portability because the
+implementation is free to specify defaults.</p>
+
+<p><b>Notes</b></p>
+<p>It may be desirable to further abstract the I/O facilities by
+defining additional Create and Open procedures that hide the visibility
+of the Form parameter entirely (see Pappas 1985, 54-55).</p>
+
+<p><b>Developer's Note</b></p>
+<p>Automated in part: a call to <code>Open</code> or <code>Create</code> on one of the
+predefined I/O packages (<code>Text_IO</code>, <code>Wide_Text_IO</code>,
+<code>Wide_Wide_Text_IO</code>, <code>Streams.Stream_IO</code>, or a package
+instantiated from the generic <code>Sequential_IO</code> or <code>Direct_IO</code>) is
+flagged when its <code>Name</code> or <code>Form</code> actual is a string literal,
+whether passed positionally or by named association. Requiring that the
+replacement constant specifically live in "an implementation dependency
+package" is not automated: there is no structural definition of what
+counts as such a package to check against, so any named constant or
+variable reference is accepted, regardless of where it is declared.</p>
+""",
+    }[id]
+
+
+def test_entity(file):
+    return file.kind().check("Ada File")
+
+
+def test_language(language):
+    return language == "Ada"
+
+
+def _next_significant(lex):
+    return lex.next(True, True) if lex else None
+
+
+def _is_io_open_or_create(ent):
+    if not ent:
+        return False
+
+    if str(ent.name()).lower() not in ("open", "create"):
+        return False
+
+    parent = ent.parent()
+
+    if not parent:
+        return False
+
+    parent_name = str(parent.longname()).lower()
+
+    if parent_name in _IO_DIRECT_PACKAGES:
+        return True
+
+    for inst_ref in parent.refs("Instanceof"):
+        if str(inst_ref.ent().longname()).lower() in _IO_GENERIC_PACKAGES:
+            return True
+
+    return False
+
+
+def _formal_param_names(ent):
+    return [str(param_ent.name()).lower() for param_ent in ent.ents("Declare", "Parameter")]
+
+
+def _find_open_paren(lex):
+    # A call ref's reported position can land anywhere within a dotted
+    # name (e.g. at "Text_IO" for a call to "Ada.Text_IO.Open"), so any
+    # run of Identifier/"." tokens is skipped before searching for the
+    # argument list's own opening paren.
+    while lex and (lex.token() == "Identifier" or lex.text() == "."):
+        lex = _next_significant(lex)
+
+    while lex and lex.text() != "(":
+        lex = _next_significant(lex)
+
+    return lex
+
+
+def _split_arguments(open_paren):
+    # Top-level comma-separated argument spans (as (start_lex, end_lex)
+    # pairs), tracking paren depth so a nested call's own commas are not
+    # mistaken for argument separators.
+    args = []
+    depth = 0
+    start = _next_significant(open_paren)
+    lex = start
+    last = None
+
+    while lex:
+        text = lex.text()
+
+        if text == "(":
+            depth += 1
+        elif text == ")":
+            if depth == 0:
+                if start:
+                    args.append((start, last))
+                break
+
+            depth -= 1
+        elif text == "," and depth == 0:
+            args.append((start, last))
+            start = _next_significant(lex)
+            lex = start
+            continue
+
+        last = lex
+        lex = _next_significant(lex)
+
+    return args
+
+
+def _named_argument(start_lex):
+    # "<formal> => <value>" named association; returns the formal name
+    # (lowercased) and the lexeme where the actual value begins, or
+    # (None, start_lex) for a positional argument.
+    if start_lex and start_lex.token() == "Identifier":
+        next_lex = _next_significant(start_lex)
+
+        if next_lex and next_lex.text() == "=>":
+            return str(start_lex.text()).lower(), _next_significant(next_lex)
+
+    return None, start_lex
+
+
+def check(check, file):
+    lexer = file.lexer(lookup_ents=True)
+
+    for call_ref in file.filerefs("Call"):
+        ent = call_ref.ent()
+
+        if not _is_io_open_or_create(ent):
+            continue
+
+        formal_names = _formal_param_names(ent)
+        lex = lexer.lexeme(call_ref.line(), call_ref.column())
+
+        if not lex:
+            continue
+
+        open_paren = _find_open_paren(lex)
+
+        if not open_paren:
+            continue
+
+        for position, (start_lex, _) in enumerate(_split_arguments(open_paren)):
+            formal_name, value_lex = _named_argument(start_lex)
+
+            if formal_name is None:
+                if position >= len(formal_names) or formal_names[position] not in ("name", "form"):
+                    continue
+            elif formal_name not in ("name", "form"):
+                continue
+
+            if value_lex and value_lex.token() == "String":
+                check.violation(ent, file, value_lex.line_begin(),
+                                value_lex.column_begin(), ERR1)
