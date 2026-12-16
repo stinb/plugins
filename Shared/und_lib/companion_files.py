@@ -21,9 +21,10 @@ def companion_groups(files, isAborted=None):
   files, in no particular order.
 
   Files with the same name up to the first dot, such as foo.h and foo.cpp, are
-  companions when the following hold. For web files, the name goes up to the
-  last dot, so app.component.ts and app.component.html are companions but
-  app.module.ts is not.
+  companions when the following hold. For web and Pascal files, the name goes
+  up to the last dot, so app.component.ts and app.component.html are
+  companions but app.module.ts is not, and Pascal units such as
+  Vcl.Styles.pas and Vcl.Forms.pas are separate.
   - They are in the same folder.
   - They are in different folders, and the files named foo in one folder
     define at least half of what the files named foo in the other folder
@@ -83,10 +84,11 @@ def representative(files):
 def stem(file):
   '''
   The name shared by companion files: the file name up to the first dot,
-  without Qt's moc_ prefix. For web files it is up to the last dot instead,
-  since names like app.component.ts and app.module.ts are separate modules.
+  without Qt's moc_ prefix. For web and Pascal files it is up to the last dot
+  instead, since names like app.component.ts and app.module.ts are separate
+  modules, and dots are part of a Pascal unit's name.
   '''
-  if file.language() == "Web":
+  if file.language() in ("Web", "Pascal"):
     return file.name().rsplit(".", 1)[0]
   name = file.name().split(".", 1)[0]
   return name[4:] if name.startswith("moc_") and len(name) > 4 else name
