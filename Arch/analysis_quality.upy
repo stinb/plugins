@@ -1,0 +1,81 @@
+def name():
+  return "Analysis Quality"
+
+def description():
+  return '''Group files by how reliable their analysis data is
+    <p>A file's entities, references and metrics are only as complete as its
+    analysis. An analysis error, such as a missing system header after a
+    compiler or SDK update, can leave a file with incomplete function bodies
+    and unresolved references even though the error is reported elsewhere.
+    An error in an included file is reported in that file, not in every file
+    that includes it.</p>
+    <p>Each project file is placed in the first group that applies:</p>
+    <ul>
+      <li><b>Errors</b>: the file has analysis errors.</li>
+      <li><b>Transitive Errors</b>: the file includes, directly or through
+      other files, a file with analysis errors.</li>
+      <li><b>Unknown Includes</b>: the file includes, directly or through
+      other files, a file that could not be found.</li>
+      <li><b>Good</b>: none of the above.</li>
+    </ul>
+    <p>Only include references are followed, such as C/C++ #include, Pascal
+    {$I} and Fortran INCLUDE, because an included file is analyzed as part of
+    each file that includes it. Imports and uses of other modules are not
+    followed. Includes in inactive code are ignored. Included system and
+    library files that are not project files are not analyzed for their own
+    includes, so a file can be in Good even though one of those files
+    includes a missing file.</p>
+  '''
+
+def tags():
+  return [
+    'Language: Any',
+    'Analysis',
+  ]
+
+def build(arch, db):
+  errorPaths = set()
+  for i, viol in enumerate(db.violations()):
+    if i % 100 == 0 and arch.is_aborted():
+      return
+    if viol.check_id() == "UND_ERROR":
+      errorPaths.add(viol.file())
+
+  errorFiles = []
+  unknownFiles = []
+  for file in db.ents("file"):
+    if file.kind().check("unknown"):
+      unknownFiles.append(file)
+    elif file.longname() in errorPaths:
+      errorFiles.append(file)
+
+  transitiveErrors = includers(errorFiles, arch)
+  if arch.is_aborted():
+    return
+  unknownIncludes = includers(unknownFiles, arch)
+  if arch.is_aborted():
+    return
+
+  for file in db.files():
+    if file.longname() in errorPaths:
+      group = "Errors"
+    elif file in transitiveErrors:
+      group = "Transitive Errors"
+    elif file in unknownIncludes:
+      group = "Unknown Includes"
+    else:
+      group = "Good"
+    arch.map(file, group)
+
+def includers(files, arch):
+  found = set()
+  stack = list(files)
+  while stack:
+    if arch.is_aborted():
+      return found
+    for ref in stack.pop().refs("includeby ~inactive", "file"):
+      ent = ref.ent()
+      if ent not in found:
+        found.add(ent)
+        stack.append(ent)
+  return found
