@@ -165,6 +165,43 @@ class Rules:
 
 METRIC_RULES = Rules()
 
+# Options that set Rules, so every plugin that offers them uses the same ids
+# and text, and a saved configuration means the same rules in each
+OPT_VISIBILITY = "allow_visible_entities"
+OPT_DELETED = "allow_deleted_entities"
+OPT_IMPLICIT = "allow_implicit_uses"
+OPT_EFFECTS = "allow_effects"
+
+VISIBILITY_TEXT = "Allow entities that other code could use"
+DELETED_TEXT = 'Allow "deleted" entities'
+IMPLICIT_TEXT = "Allow constructors, operators and template members"
+EFFECTS_TEXT = "Allow objects whose creation or destruction has an effect"
+
+VISIBILITY_CHOICES = {
+  "None": VISIBILITY_ALL,
+  "Those with a shared declaration": VISIBILITY_SHARED,
+  "All without limited visibility": VISIBILITY_LIMITED,
+}
+
+def define_options(options, defaults=METRIC_RULES):
+  """Define the options, set to the rules in defaults."""
+  visibility = next(text for text, value in VISIBILITY_CHOICES.items()
+    if value == defaults.visibility)
+  options.choice(OPT_VISIBILITY, VISIBILITY_TEXT, list(VISIBILITY_CHOICES),
+    visibility)
+  options.checkbox(OPT_DELETED, DELETED_TEXT, defaults.deleted)
+  options.checkbox(OPT_IMPLICIT, IMPLICIT_TEXT, defaults.implicit_uses)
+  options.checkbox(OPT_EFFECTS, EFFECTS_TEXT, defaults.effects)
+
+def rules_from_options(options):
+  """Return the Rules the options set."""
+  return Rules(
+    visibility=VISIBILITY_CHOICES.get(options.lookup(OPT_VISIBILITY),
+      METRIC_RULES.visibility),
+    implicit_uses=bool(options.lookup(OPT_IMPLICIT)),
+    effects=bool(options.lookup(OPT_EFFECTS)),
+    deleted=bool(options.lookup(OPT_DELETED)))
+
 def passes_visibility(ent, rules, has_limited_visibility):
   """
   True if rules allow reporting ent, given has_limited_visibility, the test
