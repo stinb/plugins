@@ -2,7 +2,13 @@
 # Written by Jordan Colbeth
 # 7-12-2023
 
+import und_lib.unused as unused
+
 ERR1 = "Declaration of %1 '%2' is never used"
+
+# Variables, signals, constants, fields and subprograms use the shared rules.
+SHARED_KINDS = 'vhdl variable, vhdl signal, vhdl constant, vhdl field, vhdl function, vhdl procedure'
+RULES = unused.Rules(visibility=unused.VISIBILITY_ALL)
 
 # The ID for the check
 def id():
@@ -71,12 +77,23 @@ def test_language(language):
     return language == 'VHDL'
 
 def check(check, file):
-    # grab all entity declarations except for those ents that are not required to be or cannot be used
-    for decl_ref in file.filerefs("Declare", "~Package ~Architecture ~Label ~Process ~Entity"):
-        decl_ent = decl_ref.ent()
-        decl_kind = decl_ent.kindname()
+    reported = set()
+    refs = (unused.unused_variables(file, None, RULES) +
+            unused.unused_functions(file, RULES))
+    for ref in refs:
+        reported.add(ref.ent())
+        report(check, file, ref)
 
-        # check that ent has been used
-        if not decl_ent.refs("Vhdl Useby, Vhdl Modifyby, Vhdl Setby ~Init, Vhdl Mapby, Vhdl Instantiateby, Vhdl Implementby, Vhdl Typedby"):
-            check.violation(decl_ent, file, decl_ref.line(), decl_ref.column(), ERR1, decl_kind, decl_ent)
-    
+    # Other declarations: types, subtypes, components, aliases, attributes,
+    # enumeration literals, ports, parameters and generics.
+    for ref in file.filerefs("Declare", "~Package ~Architecture ~Label ~Process ~Entity"):
+        ent = ref.ent()
+        if ent in reported or (ent.kind().check(SHARED_KINDS) and not ent.kind().check('generic')):
+            continue
+        if not ent.refs("Vhdl Useby, Vhdl Modifyby, Vhdl Setby ~Init, Vhdl Mapby, Vhdl Instantiateby, Vhdl Implementby, Vhdl Typedby"):
+            report(check, file, ref)
+
+
+def report(check, file, ref):
+    ent = ref.ent()
+    check.violation(ent, file, ref.line(), ref.column(), ERR1, ent.kindname(), ent)
