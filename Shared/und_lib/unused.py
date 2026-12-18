@@ -1249,3 +1249,93 @@ def is_function_used(func):
         for amb in prop.refs("hasambiguous")):
       return True
   return False
+
+def unused_imports(file, lexers=None):
+  """
+  Return the import reference in file of each Python import that nothing in
+  the file uses. The parser doesn't link every use, so a name that also
+  appears as an identifier or inside a string, such as a string annotation or
+  __all__, counts as used. Imports in __init__.py, imports from __future__
+  and star imports are left out.
+  """
+  if file.name() == "__init__.py":
+    return []
+  imports = [ref for ref in file.filerefs("import ~from ~implicit", "", False)
+    if ref.line() > 0]
+  lexer = file_lexer(file, {} if lexers is None else lexers)
+  if not imports or lexer is None:
+    return []
+  imports.sort(key=lambda ref: (ref.line(), ref.column()))
+
+  # An "as" alias is defined right after the module or name it renames.
+  aliases = {}
+  for ref in file.filerefs("define", "python alias", False):
+    aliases.setdefault(ref.line(), []).append(ref)
+  future_lines = {ref.line() for ref in file.filerefs("import from", "", False)
+    if ref.ent().name() == "__future__.py"}
+  import_lines = {ref.line()
+    for ref in file.filerefs("import, import from", "", False)}
+  words = None
+  result = []
+  for index, ref in enumerate(imports):
+    if ref.line() in future_lines:
+      continue
+    lexeme = lexer.lexeme(ref.line(), ref.column())
+    if lexeme is None:
+      continue
+    before = lexeme.previous(ignore_whitespace=True, ignore_comments=True)
+    if before and before.text() == "from":
+      continue
+    ent = ref.ent()
+    # The first name after a parenthesis can come back as a space.
+    bound = (first_import_component(lexeme) if lexeme.token() == "Identifier"
+      else ent.name())
+    end = (imports[index + 1].column() if index + 1 < len(imports)
+      and imports[index + 1].line() == ref.line() else None)
+    for alias in aliases.get(ref.line(), []):
+      if alias.column() > ref.column() and (end is None or alias.column() < end):
+        ent = alias.ent()
+        bound = ent.name()
+        break
+    if is_used_import(ent, file):
+      continue
+    if words is None:
+      words = words_outside_lines(lexer, import_lines)
+    if bound not in words:
+      result.append(ref)
+  return result
+
+def first_import_component(lexeme):
+  """The name an import binds: a for "import a.b.c", whose reference is on c."""
+  while True:
+    dot = lexeme.previous(ignore_whitespace=True, ignore_comments=True)
+    if not dot or dot.text() != ".":
+      return lexeme.text()
+    name = dot.previous(ignore_whitespace=True, ignore_comments=True)
+    if not name or name.token() != "Identifier":
+      return lexeme.text()
+    lexeme = name
+
+def is_used_import(ent, file):
+  # A use through an alias is a use of the alias, not of the name it renames.
+  return any(ref.file() == file and not ref.kind().check(
+      "importby, import, define, definein, rename, renameby, implicit")
+    for ref in ent.refs("", "", False))
+
+def words_outside_lines(lexer, skipped_lines):
+  """The identifiers that aren't attributes, and every word in a string, on
+  lines other than skipped_lines."""
+  words = set()
+  before = None
+  for lexeme in lexer.lexemes():
+    token = lexeme.token()
+    if token in ("Whitespace", "Comment"):
+      continue
+    if lexeme.line_begin() not in skipped_lines:
+      if token == "Identifier" and not (before and before.text() == "."):
+        words.add(lexeme.text())
+      elif token == "String":
+        words.update(re.findall(r"\w+", lexeme.text()))
+    if token != "Newline":
+      before = lexeme
+  return words
