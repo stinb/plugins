@@ -76,6 +76,7 @@ MAX_CALL_DEPTH = 5
 # range-for temporaries.
 IGNORED_VARIABLE_NAMES = frozenset(["...", "[unnamed]"])
 
+
 # Ada records Proc'Access and Proc'Address as refby, and instantiating a
 # generic subprogram as instance.
 FUNCTION_USE_KINDS = "callby, useby, specializeby, renameby, refby, instance"
@@ -377,7 +378,9 @@ def is_unread(var, lexers=None, rules=METRIC_RULES):
   # Python marks a throwaway variable "_", and the runtime reads names such
   # as __all__ and __slots__. In C#, "_" is a discard, as in "out int _".
   language = var.language()
-  if language == "Python" and (name == "_" or name.startswith("__")):
+  # A name like _fields_ is read by the runtime, such as by ctypes or Enum.
+  if language == "Python" and (name == "_" or name.startswith("__") or
+      (len(name) > 2 and name.startswith("_") and name.endswith("_"))):
     return False
   if language == "C#" and name == "_":
     return False
@@ -846,7 +849,35 @@ def is_unused_member_variable(var, lexers=None, rules=METRIC_RULES):
   if rules.implicit_uses and is_in_template(var):
     return False
   return (is_unread(var, lexers, rules) and
-    not (rules.effects and has_destructor(var)))
+    not (rules.effects and has_destructor(var)) and
+    not is_read_with_object(var, lexers))
+
+def is_read_with_object(var, lexers=None):
+  """
+  True for a C or C++ data layout member whose object is read whole, such as
+  when it's passed or assigned by value, which reads every member. A class
+  with member functions isn't a layout: its private state can still be dead.
+  """
+  parent = var.parent()
+  if (var.language() != "C++" or not parent or
+      not parent.kind().check("struct, union, class") or
+      has_member_functions(parent)):
+    return False
+  if lexers is None:
+    lexers = {}
+  for ref in parent.refs("typedby"):
+    obj = ref.ent()
+    type_text = obj.type() or ""
+    if (not obj.kind().check("object") or type_text.endswith(("*", "&")) or
+        "[" in type_text):
+      continue
+    for use in obj.refs("useby"):
+      lex = file_lexer(use.file(), lexers)
+      lexeme = lex.lexeme(use.line(), use.column()) if lex else None
+      after = lexeme.next(ignore_whitespace=True) if lexeme else None
+      if after is not None and after.text() not in MEMBER_ACCESS:
+        return True
+  return False
 
 def unused_functions(file, rules=METRIC_RULES):
   """
@@ -872,6 +903,10 @@ def is_unused_function(func, lexers=None, rules=METRIC_RULES):
     return False
   # A virtual function can be called through the one it overrides.
   if func.kind().check(VIRTUAL_KIND_STR):
+    return False
+  name = func.name()
+  if (func.language() == "Python" and len(name) > 2 and
+      name.startswith("_") and name.endswith("_")):
     return False
   if func.language() == "Basic" and is_basic_called_implicitly(func, lexers):
     return False
@@ -969,11 +1004,12 @@ def is_java_called_implicitly(func):
   True for a Java method called without a call written in the project: one
   the compiler generates, such as an enum's values() and valueOf(); an
   abstract or interface method, called through the classes that implement
-  it; or a serialization method, which ObjectOutputStream and
+  it; a native method, which is implemented outside Java; or a serialization
+  method, which ObjectOutputStream and
   ObjectInputStream call.
   """
   kind = func.kind()
-  if kind.check("implicit, abstract"):
+  if kind.check("implicit, abstract, external"):
     return True
   parent = func.parent()
   if parent and parent.kind().check("interface"):

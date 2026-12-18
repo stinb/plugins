@@ -9,13 +9,9 @@
 # Author: Jason Haslam
 #
 
-import understand
 import und_lib.unused as unused
 
 ERR_FMT = 'Remove unused {} `{}`'
-
-ENT_KINDS = 'function ~virtual,object'
-REF_KINDS = 'declare ~implicit ~delete,define'
 
 def ids():
     return ('STI_UNUSED', 'CPP_U010')
@@ -29,8 +25,17 @@ def name(id):
 def tags(id):
     return {
         'STI_UNUSED': [
+            'Language: Ada',
             'Language: C',
             'Language: C++',
+            'Language: C#',
+            'Language: Fortran',
+            'Language: Java',
+            'Language: Jovial',
+            'Language: Python',
+            'Language: Delphi/Pascal',
+            'Language: VHDL',
+            'Language: Web',
             'Standard: SciTools\' Recommended Checks',
             'Category: Recommended',
             'Unnecessary Contructs',
@@ -54,7 +59,8 @@ Unused Entities
 
 <p><b>Description</b></p>
 
-<p>This check finds unused function and variable entities. Unused entities
+<p>This check finds unused function and variable entities in C, C++, Ada, C#,
+Fortran, Java, Jovial, Pascal, Python, VHDL and web code. Unused entities
 represent dead code that is no longer meaningful. Dead code complicates and
 obscures the true meaning of related code. It also imposes a maintenance
 burden when it's unclear if the code is actually used or not.</p>
@@ -80,9 +86,9 @@ lists the entities this check reports. The unused-code metrics, such as
 Unused Functions and Unused Local Variables, use the same rules with stricter
 settings, such as leaving out anything code outside the project could use.</p>
 
-<p>Violations can be suppressed by casting to void, or by annotating with the
-[[maybe_unused]] attribute or one of the equivalent compiler-specific
-attributes.</p>
+<p>In C and C++, violations can be suppressed by casting to void, or by
+annotating with the [[maybe_unused]] attribute or one of the equivalent
+compiler-specific attributes.</p>
 
 <p><b>Compliant</b></p>
 
@@ -102,9 +108,12 @@ int j = functionWithSideEffect();
 </code></pre>"""
 
 def test_entity(file):
-    return file.kind().check('c file')
+    return file.kind().check('file')
 
-def test_language(language):
+def test_language(language, id):
+    if id == 'STI_UNUSED':
+        return language in {'Ada', 'C++', 'C#', 'Fortran', 'Java', 'Jovial',
+                            'Pascal', 'Python', 'VHDL', 'Web'}
     return language == 'C++'
 
 # The check's defaults predate the shared options, so they stay as they were.
@@ -115,35 +124,9 @@ def define_options(check):
     unused.define_options(check.option(), CHECK_DEFAULTS)
 
 def check(check, file):
-    try:
-        lexer = file.lexer(False, 1, False, False)
-    except understand.UnderstandError:
-        return
-
     rules = unused.rules_from_options(check.option())
-    lexers = {file: lexer}
-
-    dead = {}
-    for ref in file.filerefs(REF_KINDS, ENT_KINDS):
+    refs = unused.unused_functions(file, rules) + unused.unused_variables(file, None, rules)
+    for ref in refs:
         ent = ref.ent()
-        if ent not in dead:
-            dead[ent] = is_unused(ent, lexers, rules)
-        if not dead[ent] or not unused.is_written_name(lexer, ref):
-            continue
-
         text = ERR_FMT.format(ent.kind().name().lower(), ent.name())
         check.violation(ent, file, ref.line(), ref.column(), text)
-
-def is_unused(ent, lexers, rules):
-    kind = ent.kind()
-    if kind.check('function'):
-        return unused.is_unused_function(ent, lexers, rules)
-    if kind.check('member'):
-        return (unused.passes_visibility(
-                    ent, rules, unused.member_has_limited_visibility) and
-                unused.is_unused_member_variable(ent, lexers, rules))
-    if kind.check('global'):
-        return (unused.passes_visibility(
-                    ent, rules, unused.global_has_limited_visibility) and
-                unused.is_unused_global_variable(ent, lexers, rules))
-    return unused.is_unused_local_variable(ent, lexers, rules)
