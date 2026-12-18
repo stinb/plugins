@@ -1,0 +1,230 @@
+ERR1 = "Close this file explicitly"
+
+
+_IO_DIRECT_PACKAGES = frozenset([
+    "ada.text_io",
+    "ada.wide_text_io",
+    "ada.wide_wide_text_io",
+    "ada.streams.stream_io",
+])
+
+_IO_GENERIC_PACKAGES = frozenset([
+    "ada.sequential_io",
+    "ada.direct_io",
+])
+
+
+def ids():
+    return ("ADA95_7.6.2",)
+
+
+def name(id):
+    return {"ADA95_7.6.2": "Published Standards/Ada 95/7.6.2 File Closing"}[id]
+
+
+def tags(id):
+    return {"ADA95_7.6.2": ["Language: Ada", "Standard: Ada 95", "Portability"]}.get(id, [])
+
+
+def detailed_description(id):
+    return {
+        "ADA95_7.6.2": """
+<p><b>Guideline</b></p>
+<p>Close all files explicitly.</p>
+
+<p><b>Rationale</b></p>
+<p>The Ada Reference Manual, &sect;A.7 does not define what happens to
+external files after completion of the main subprogram (in particular,
+if corresponding files have not been closed).</p>
+<p>The disposition of a closed temporary file may vary, perhaps
+affecting performance and space availability (ARTEWG 1986).</p>
+
+<p><b>Developer's Note</b></p>
+<p>Automated in part: a file object (of <code>Text_IO</code>,
+<code>Wide_Text_IO</code>, <code>Wide_Wide_Text_IO</code>,
+<code>Streams.Stream_IO</code>, or an instantiation of the generic
+<code>Sequential_IO</code> or <code>Direct_IO</code>) that is opened or created
+anywhere in the file, but never closed anywhere in the file, is flagged
+at its first <code>Open</code>/<code>Create</code> call &#8212; identified by matching
+the file object passed to each call, not by control-flow reachability.
+This is a structural existence check, not a full data-flow analysis: a
+file closed on only some branches, or opened and closed across
+different files (for example, passed as a parameter to a subprogram
+defined elsewhere that closes it), is not tracked, so it may be a false
+positive. <code>Close</code> on the predefined direct I/O packages is not
+reliably resolved by Understand to its own entity (confirmed by
+testing: it comes back with no enclosing package, unlike <code>Open</code>/
+<code>Create</code> or <code>Close</code> on a generic-instantiated package, which
+resolve cleanly), so it is also matched by name for those packages
+specifically.</p>
+""",
+    }[id]
+
+
+def test_entity(file):
+    return file.kind().check("Ada File")
+
+
+def test_language(language):
+    return language == "Ada"
+
+
+def _next_significant(lex):
+    return lex.next(True, True) if lex else None
+
+
+def _is_io_call(ent, names):
+    if not ent or str(ent.name()).lower() not in names:
+        return False
+
+    parent = ent.parent()
+
+    if not parent:
+        # Understand does not reliably resolve Close's overload on the
+        # predefined direct I/O packages (confirmed via testing: it comes
+        # back with kind "Unresolved" and no parent, unlike Open/Create
+        # or Close on a generic-instantiated package, which resolve
+        # cleanly). Falling back to the name itself, scoped to the
+        # specific, known direct-package longnames only.
+        longname = str(ent.longname()).lower()
+        package_name, _, subprogram_name = longname.rpartition(".")
+
+        return subprogram_name in names and package_name in _IO_DIRECT_PACKAGES
+
+    parent_name = str(parent.longname()).lower()
+
+    if parent_name in _IO_DIRECT_PACKAGES:
+        return True
+
+    for inst_ref in parent.refs("Instanceof"):
+        if str(inst_ref.ent().longname()).lower() in _IO_GENERIC_PACKAGES:
+            return True
+
+    return False
+
+
+def _find_open_paren(lex):
+    while lex and (lex.token() == "Identifier" or lex.text() == "."):
+        lex = _next_significant(lex)
+
+    while lex and lex.text() != "(":
+        lex = _next_significant(lex)
+
+    return lex
+
+
+def _split_arguments(open_paren):
+    # Top-level comma-separated argument spans (as the lexeme each one
+    # starts with), tracking paren depth so a nested call's own commas
+    # are not mistaken for argument separators.
+    args = []
+    depth = 0
+    start = _next_significant(open_paren)
+    lex = start
+
+    while lex:
+        text = lex.text()
+
+        if text == "(":
+            depth += 1
+        elif text == ")":
+            if depth == 0:
+                if start:
+                    args.append(start)
+                break
+
+            depth -= 1
+        elif text == "," and depth == 0:
+            args.append(start)
+            start = _next_significant(lex)
+            lex = start
+            continue
+
+        lex = _next_significant(lex)
+
+    return args
+
+
+def _named_argument(start_lex):
+    if start_lex and start_lex.token() == "Identifier":
+        next_lex = _next_significant(start_lex)
+
+        if next_lex and next_lex.text() == "=>":
+            return str(start_lex.text()).lower(), _next_significant(next_lex)
+
+    return None, start_lex
+
+
+def _last_dotted_segment_entity(value_lex):
+    # The actual can be a dotted name ("Log.File", a record component, or
+    # "Pkg.Obj", a package-qualified object): the entity that identifies
+    # the file itself is the LAST segment, not the first (the first
+    # segment of "Log.File" is the enclosing record/parameter, a
+    # different entity from the File_Type component it holds).
+    if not value_lex or value_lex.token() != "Identifier":
+        return None
+
+    last = value_lex
+
+    while True:
+        dot = _next_significant(last)
+
+        if not dot or dot.text() != ".":
+            return last.ent()
+
+        next_lex = _next_significant(dot)
+
+        if not next_lex or next_lex.token() != "Identifier":
+            return last.ent()
+
+        last = next_lex
+
+
+def _file_argument_entity(open_paren):
+    # The File actual is conventionally first, but a named association
+    # can reorder it (e.g. "Close (File => F)"), so every top-level
+    # argument is checked for an explicit "File =>" label; the first
+    # positional argument is the fallback.
+    args = _split_arguments(open_paren)
+    fallback = None
+
+    for position, start_lex in enumerate(args):
+        formal_name, value_lex = _named_argument(start_lex)
+
+        if formal_name == "file":
+            return _last_dotted_segment_entity(value_lex)
+
+        if formal_name is None and position == 0:
+            fallback = _last_dotted_segment_entity(value_lex)
+
+    return fallback
+
+
+def check(check, file):
+    lexer = file.lexer(lookup_ents=True)
+    opened = {}
+    closed_ids = set()
+
+    for call_ref in file.filerefs("Call"):
+        ent = call_ref.ent()
+        is_open = _is_io_call(ent, ("open", "create"))
+        is_close = not is_open and _is_io_call(ent, ("close",))
+
+        if not is_open and not is_close:
+            continue
+
+        lex = lexer.lexeme(call_ref.line(), call_ref.column())
+        open_paren = _find_open_paren(lex) if lex else None
+        arg_ent = _file_argument_entity(open_paren) if open_paren else None
+
+        if not arg_ent:
+            continue
+
+        if is_open:
+            opened.setdefault(arg_ent.id(), (arg_ent, call_ref.line(), call_ref.column()))
+        else:
+            closed_ids.add(arg_ent.id())
+
+    for obj_id, (obj_ent, line, column) in opened.items():
+        if obj_id not in closed_ids:
+            check.violation(obj_ent, file, line, column, ERR1)
