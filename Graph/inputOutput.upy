@@ -17,6 +17,27 @@ def description():
   Inputs Metric</a> and <a href="und://plugin/ireport/Outputs%20Metric">Outputs
   Metric</a>.</p>
 
+  <p>Solid edges are assignments. A value that passes through local variables
+  is labeled with them, such as "via scaled". Dashed edges are conditions. An
+  input read in the condition of an if, switch or loop, or to the left of a
+  ?:, &amp;&amp; or || operator, affects the outputs set where that condition
+  decides.</p>
+
+  <p>Options:</p>
+  <ul>
+  <li><b>References</b>: All draws an edge for every reference. Simple leaves
+  out repeated edges between the same two nodes.</li>
+  <li><b>Locals</b>: Connect follows values through local variables, in
+  assignments and in conditions. Hide shows only inputs that are used
+  directly.</li>
+  <li><b>Conditions</b>: Nodes draws each condition as a diamond holding its
+  source text. Inputs read in the condition point to the diamond. The diamond
+  points to the outputs set in each branch, labeled yes, no, the case or
+  loop. A condition inside another one is reached from the outer diamond.
+  Edges draws a dashed edge from each input straight to each output
+  instead.</li>
+  </ul>
+
   <p>For example, see the following code and corresponding graph</p>
 
   <pre><code language="C++">
@@ -40,7 +61,11 @@ def description():
     in_out_2 = in;
     in_out_global = in_global;
 
-    // The graph shows conditionals as dashed edges
+    // Values that pass through locals are labeled with the locals
+    int scaled = in * 2;
+    out_2 = scaled;
+
+    // Conditions are drawn as diamonds
     if (in &gt; in_global) {
       return 1;
     }
@@ -70,13 +95,15 @@ def test_entity(ent):
 def init(graph, arch):
   # Options
   graph.options().define("References", ["Simple", "All"], "All")
+  graph.options().define("Locals", ["Connect", "Hide"], "Connect")
+  graph.options().define("Conditions", ["Nodes", "Edges"], "Nodes")
 
   # Legend
   graph.legend().define("global", "ellipse", "Global Object", "#90c4e4", "", 0,0)
   graph.legend().define("param", "roundedrect", "Parameter", "#90c4e4", "", 1,0)
-
   graph.legend().define("assign", "arrow", "Assign", "#4e8cb9", "#4e8cb9", 0,1)
   graph.legend().define("condition", "dasharrow", "Condition", "#4e8cb9", "#4e8cb9", 1,1)
+  graph.legend().define("decision", "diamond", "Decision", "#90c4e4", "", 2,0)
 
 
 def draw(graph, ent):
@@ -133,77 +160,358 @@ def draw(graph, ent):
     beginref = ent.ref("define")
   endref = ent.ref("end")
 
-  # Connect assignments (which will also connect returns)
+  # Connect assignments (which will also connect returns). An assignment
+  # from a local variable is followed back to the inputs the local was
+  # assigned from.
+  followLocals = graph.options().lookup("Locals") == "Connect"
   for output, node in outputs.items():
-    for assignref in output.refs("assign", unique=False):
+    for source, assignref, via, count in assign_sources(output, inputs, followLocals, beginref, endref):
       # For tracking visited, the pair of nodes to connect
-      edgeEnts = (assignref.ent(), output)
-      if (assignref.ent() in inputs and # entity in graph
-          refInRange(beginref, assignref, endref) and # assign reference inside function
-          (not checkvisits or edgeEnts not in visited)): # References Simple/All
+      edgeEnts = (source, output)
+      if not checkvisits or edgeEnts not in visited: # References Simple/All
         visited.add(edgeEnts)
-        edge = graph.edge(inputs[assignref.ent()], node)
+        edge = graph.edge(inputs[source], node)
+        if via:
+          edge.set("label", via_label(via, count))
         edge.sync(assignref)
 
-  # connect conditionals. Find inputs that are used inside if statement
-  # conditions and connect them to outputs that are set/modified inside
-  # the body of the if.
+  # connect conditionals. Find inputs that are used in a condition and
+  # connect them to outputs that are set/modified where the condition
+  # decides.
   cgraph = ent.control_flow_graph()
   if not cgraph:
     return # Can't find conditionals without a control flow graph.
 
   # Control flow graph nodes appear in the same order they would in the code.
-  # Sort references the same way.
-  refs.sort(key=lambda ref: (ref.line(), ref.column()))
+  # Sort references the same way. Uses of locals are kept so that a
+  # condition on a local leads back to the inputs assigned to it.
+  if followLocals:
+    refs += ent.refs("use", "local object", False)
+  refs.sort(key=position)
 
-  # Track all the if conditions that contain inputs. Use a list to allow
-  # nested if statements. The list will contain tuples of
-  #   (control flow node, list of use references)
+  conditionNodes = graph.options().lookup("Conditions") == "Nodes"
+  conditionCluster = None
+  file = beginref.file() if beginref else None
+  # The function's lexemes by line, read once because each statement is
+  # checked for ?:, && and ||
+  lines = dict()
+  if file:
+    try:
+      fileLexer = file.lexer(lookup_ents=False)
+      lastLine = endref.line() if endref else fileLexer.lines()
+      for lexeme in fileLexer.lexemes(beginref.line(), lastLine):
+        if lexeme.token() != "Comment":
+          lines.setdefault(lexeme.line_begin(), []).append(lexeme)
+    except understand.UnderstandError:
+      pass # Without a lexer, diamonds are labeled by kind and line
+
+  # Remove and return the references from begin through end
+  def take_refs(end, begin=(0, 0)):
+    taken = [ref for ref in refs if begin <= position(ref) <= end]
+    refs[:] = [ref for ref in refs if not begin <= position(ref) <= end]
+    return taken
+
+  # The inputs that a condition reads, as (input, locals passed through,
+  # use reference). A local leads to the inputs assigned to it.
+  localSources = dict()
+  def condition_uses(taken):
+    uses = []
+    for ref in taken:
+      if not ref.kind().check("use"):
+        continue
+      if ref.ent() in inputs:
+        uses.append((ref.ent(), [], ref))
+      elif followLocals and ref.ent().kind().check("local object"):
+        if ref.ent() not in localSources:
+          found = dict()
+          for source, assignref, via, count in assign_sources(ref.ent(), inputs, True, beginref, endref):
+            found.setdefault((source, tuple(via)), (source, via + [ref.ent().name()]))
+          localSources[ref.ent()] = list(found.values())
+        for source, via in localSources[ref.ent()]:
+          uses.append((source, via, ref))
+    # An input read directly needs no edge through a local as well
+    direct = {source for source, via, ref in uses if not via}
+    return [use for use in uses if not use[1] or use[0] not in direct]
+
+  # Track the conditions that read inputs. Use a list to allow nested
+  # conditions. Each entry is a dictionary with
+  #   end: the control flow node that ends the condition
+  #   cfnode: the control flow node whose children start the branches
+  #   key: the location of the condition, for tracking visited edges
+  #   label: the text of the diamond
+  #   uses: the inputs read in the condition, from condition_uses
+  #   branch: the label of the branch currently being read
+  #   node: the graph node, created when something first connects to it
+  #   parent, parentBranch: the enclosing entry and its branch at this point
   ifstack = []
 
-  # A function to add the edges
-  def add_condition_edges(ent):
-    for ifnode, userefs in ifstack: # loop over if stack
-      for useref in userefs: # loop over use references
-        edgeEnts = (useref.ent(), ent) # For tracking visited edges
+  def push_condition(cfnode, end, key, label, uses, branch):
+    ifstack.append({
+      "cfnode": cfnode,
+      "end": end,
+      "key": key,
+      "label": label,
+      "uses": uses,
+      "branch": branch,
+      "node": None,
+      "parent": ifstack[-1] if ifstack else None,
+      "parentBranch": ifstack[-1]["branch"] if ifstack else "",
+    })
+
+  # Create the node for a condition and connect its inputs
+  def condition_node(entry):
+    nonlocal conditionCluster
+    if entry["node"]:
+      return entry["node"]
+    if not conditionCluster:
+      conditionCluster = graph.cluster("Conditions")
+
+    node = conditionCluster.node(shorten(entry["label"]))
+    node.set("shape", "diamond")
+    if file:
+      node.sync(file, *entry["key"])
+    entry["node"] = node
+
+    for source, via, useref in entry["uses"]:
+      edgeEnts = (source, entry["key"]) # For tracking visited edges
+      if not checkvisits or edgeEnts not in visited:
+        visited.add(edgeEnts)
+        edge = graph.edge(inputs[source], node)
+        edge.set("style", "dashed") # Style conditional edges as dashed
+        if via:
+          edge.set("label", via_label(via))
+        edge.sync(useref)
+
+    # A nested condition is reached through a branch of its parent
+    if entry["parent"]:
+      edge = graph.edge(condition_node(entry["parent"]), node)
+      edge.set("style", "dashed")
+      if entry["parentBranch"]:
+        edge.set("label", entry["parentBranch"])
+      if file:
+        edge.sync(file, *entry["key"])
+    return node
+
+  # Connect an output set inside the innermost condition. The sync
+  # arguments are the place where the output is set.
+  def edge_from_condition_node(output, *syncArgs):
+    entry = ifstack[-1]
+    edgeEnts = (entry["key"], output, entry["branch"])
+    if not checkvisits or edgeEnts not in visited:
+      visited.add(edgeEnts)
+      edge = graph.edge(condition_node(entry), outputs[output])
+      edge.set("style", "dashed")
+      if entry["branch"]:
+        edge.set("label", entry["branch"])
+      if syncArgs:
+        edge.sync(*syncArgs)
+
+  # Connect an output set inside conditions to every input of every
+  # enclosing condition
+  def edges_from_inputs(output, *syncArgs):
+    for entry in ifstack:
+      for source, via, useref in entry["uses"]:
+        edgeEnts = (source, output) # For tracking visited edges
         if not checkvisits or edgeEnts not in visited:
           visited.add(edgeEnts)
-          edge = graph.edge(inputs[useref.ent()], outputs[ent])
+          edge = graph.edge(inputs[source], outputs[output])
           edge.set("style", "dashed") # Style conditional edges as dashed
+          if via:
+            edge.set("label", via_label(via))
           edge.sync(useref)
+
+  add_condition_edges = edge_from_condition_node if conditionNodes else edges_from_inputs
+
+  def output_set(ref):
+    if ifstack and ref.kind().check("set, modify") and ref.ent() in outputs:
+      add_condition_edges(ref.ent(), ref)
+
+  def return_set(cfnode):
+    if ifstack and ent in outputs:
+      if file:
+        add_condition_edges(ent, file, cfnode.line_begin(), cfnode.column_begin())
+      else:
+        add_condition_edges(ent)
+
+  # A statement with ?:, && or || decides part of itself: the operands to
+  # the right of the operator depend on the ones to its left. Returns True
+  # if the statement was handled here.
+  def operator_condition(cfnode, begin, end):
+    lexemes = lexemes_between(lines, begin, end)
+    operator = next((lexeme for lexeme in lexemes if lexeme.text() in ("?", "&&", "||")), None)
+    if not operator:
+      return False
+    opPos = (operator.line_begin(), operator.column_begin())
+    # The condition starts after an assignment or return, if there is one
+    left = [lexeme for lexeme in lexemes if position_of(lexeme) < opPos]
+    start = 0
+    for i, lexeme in enumerate(left):
+      if lexeme.text() in kAssignOperators or lexeme.text() == "return":
+        start = i + 1
+    condition = left[start:]
+    while condition and not condition[0].text().strip():
+      condition.pop(0)
+    if not condition:
+      return False
+    conditionBegin = position_of(condition[0])
+
+    taken = take_refs(end)
+    uses = condition_uses([ref for ref in taken if conditionBegin <= position(ref) < opPos])
+    if not uses:
+      for ref in taken:
+        output_set(ref)
+      return False
+
+    ternary = operator.text() == "?"
+    decided = [ref for ref in taken if ternary or position(ref) > opPos]
+    for ref in taken:
+      if ref not in decided:
+        output_set(ref)
+    push_condition(cfnode, None, opPos, join_text(condition) + " " + operator.text(), uses, "")
+    for ref in decided:
+      output_set(ref)
+    if ternary and cfnode.kind() == "return":
+      return_set(cfnode)
+    ifstack.pop()
+    return ternary and cfnode.kind() == "return"
 
   # Iterate over the control flow graph
   for cfnode in cgraph.nodes():
     if not cfnode.line_begin() or not cfnode.column_begin():
       continue # ignore nodes with no location data
+    begin = (cfnode.line_begin(), cfnode.column_begin())
+    end = (cfnode.line_end(), cfnode.column_end())
+    kind = cfnode.kind()
 
     # Handle any references that occurred before this node
-    while refs and refBeforeCF(refs[0], cfnode, True):
-      ref = refs.pop(0)
-      if ifstack and ref.kind().check("set, modify") and ref.ent() in outputs:
-        # This reference affects an output, connect to all the inputs
-        add_condition_edges(ref.ent())
+    while refs and position(refs[0]) < begin:
+      output_set(refs.pop(0))
 
-    # Handle the end of an if statement
-    if ifstack and ifstack[-1][0].end_node() == cfnode:
+    # Handle the end of a condition
+    if ifstack and ifstack[-1]["end"] == cfnode:
       del ifstack[-1] # End affect of conditional
 
-    # Handle the beginning of an conditional
-    elif cfnode.kind() in ["if", "switch"]:
-      # Find uses of inputs that occur in the conditional of the if
-      userefs = []
-      while refs and refBeforeCF(refs[0], cfnode, False):
-        ref = refs.pop(0)
-        if ref.kind().check("use") and ref.ent() in inputs:
-          userefs.append(ref)
+    # Handle the beginning of a condition
+    elif kind in ["if", "switch", "while-for"]:
+      # Find uses of inputs that occur in the condition
+      uses = condition_uses(take_refs(end))
       # if there were inputs, they could affect outputs, so remember them in the ifstack.
-      if userefs:
-        ifstack.append( (cfnode, userefs) )
+      if uses:
+        text = join_text(lexemes_between(lines, begin, end))
+        if kind == "if":
+          label, branch = text, "yes"
+        elif kind == "switch":
+          label, branch = "switch (%s)" % text, ""
+        else:
+          # A for loop's range holds its parentheses; a while loop's doesn't.
+          # A loop written with a macro, such as foreach, has no keyword.
+          keyword = keyword_before(lines, begin)
+          if keyword:
+            label = keyword + " " + (text if text.startswith("(") else "(%s)" % text)
+          else:
+            label = text
+          branch = "loop"
+        if not text:
+          label = "%s (line %d)" % (kind, begin[0])
+        push_condition(cfnode, cfnode.end_node(), begin, label, uses, branch)
 
-    # Handle returns affected by conditionals
-    elif cfnode.kind() == "return" and ifstack and ent in outputs:
-      # Return is an output, connect all inputs
-      add_condition_edges(ent)
+    # A do-while loop's condition comes after its body
+    elif kind == "do-while" and cfnode.end_node():
+      condnode = cfnode.end_node()
+      condBegin = (condnode.line_begin(), condnode.column_begin())
+      condEnd = (condnode.line_end(), condnode.column_end())
+      uses = condition_uses(take_refs(condEnd, condBegin))
+      if uses:
+        text = join_text(lexemes_between(lines, condBegin, condEnd))
+        label = "do while (%s)" % text if text else "do-while (line %d)" % begin[0]
+        push_condition(cfnode, condnode, condBegin, label, uses, "loop")
+
+    # Handle statements and returns, which may hold ?:, && or ||
+    elif kind in ["passive", "return"]:
+      handled = lines and operator_condition(cfnode, begin, end)
+      if kind == "return" and not handled:
+        return_set(cfnode)
+
+    # Handle the start of another branch of the innermost conditional
+    elif kind in ["else", "switch-case", "switch-default"] and ifstack and cfnode in ifstack[-1]["cfnode"].children():
+      if kind == "else":
+        ifstack[-1]["branch"] = "no"
+      else:
+        ifstack[-1]["branch"] = shorten(join_text(lexemes_between(lines, begin, end)).rstrip(": "))
+
+
+kAssignOperators = {"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="}
+
+def assign_sources(output, inputs, followLocals, beginref, endref):
+  """
+  Find the inputs assigned to an output inside the function. Returns a list
+  of [input entity, assign reference on the output, names of the locals the
+  value passed through, count]. A local assigned from the same input several
+  times is one entry with a count.
+  """
+  found = []
+  seen = {output} # a local output, as in p = p + 1, is not its own source
+  # The location is in the key because locals in different scopes can share
+  # a name.
+  merged = dict() # (input, local names, line, column) -> entry in found
+
+  def walk(target, outputref, via):
+    for assignref in target.refs("assign", unique=False):
+      if not refInRange(beginref, assignref, endref):
+        continue # assign reference outside the function
+      source = assignref.ent()
+      firstref = outputref if outputref else assignref
+      if source in inputs:
+        key = (source, tuple(via), firstref.line(), firstref.column())
+        if via and key in merged:
+          merged[key][3] += 1
+        else:
+          merged[key] = [source, firstref, via, 1]
+          found.append(merged[key])
+      elif followLocals and source.kind().check("local object") and source not in seen:
+        seen.add(source) # a = b; b = a; must end
+        walk(source, firstref, [source.name()] + via)
+
+  walk(output, None, [])
+  # With References=Simple the first edge between two nodes is the one drawn
+  found.sort(key=lambda entry: len(entry[2]))
+  return found
+
+def via_label(via, count=1):
+  """
+  The label of an edge whose value passes through locals
+  """
+  label = shorten("via " + ", ".join(via))
+  return label if count == 1 else "%s (%d times)" % (label, count)
+
+def lexemes_between(lines, begin, end):
+  """
+  The lexemes from begin through end, from a dictionary of lexemes by line
+  """
+  return [lexeme for line in range(begin[0], end[0] + 1) for lexeme in lines.get(line, [])
+          if begin <= position_of(lexeme) <= end]
+
+def join_text(lexemes):
+  """
+  The text of lexemes on one line
+  """
+  return " ".join("".join(lexeme.text() for lexeme in lexemes).split())
+
+def keyword_before(lines, begin):
+  """
+  The keyword before a loop condition, such as while or for
+  """
+  words = [lexeme.text() for lexeme in lexemes_between(lines, (begin[0], 0), begin)
+           if lexeme.token() == "Keyword" and position_of(lexeme) < begin]
+  return words[-1] if words else ""
+
+def shorten(text, limit=40):
+  """
+  Trim long source text so that node and edge labels stay readable
+  """
+  if len(text) <= limit:
+    return text
+  return text[:limit - 3] + "..."
 
 
 def create_node(graph, ent):
@@ -218,14 +526,11 @@ def create_node(graph, ent):
 
   return node
 
-def refBeforeCF(ref, cfnode, start):
-  """
-  Range check for reference and control flow node. Start controls whether
-  to use the beginning or end of the control flow node range.
-  """
-  if start:
-    return before(ref.line(), ref.column(), cfnode.line_begin(), cfnode.column_begin())
-  return before(ref.line(), ref.column(), cfnode.line_end(), cfnode.column_end())
+def position(ref):
+  return (ref.line(), ref.column())
+
+def position_of(lexeme):
+  return (lexeme.line_begin(), lexeme.column_begin())
 
 def refInRange(startRef, ref, endRef):
   """
