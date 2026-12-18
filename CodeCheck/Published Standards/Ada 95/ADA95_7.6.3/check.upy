@@ -1,0 +1,129 @@
+ERR1 = "Do not instantiate this generic I/O package with an access type"
+ERR2 = "Do not perform stream I/O on an access type"
+
+
+_IO_GENERIC_PACKAGES = frozenset([
+    "ada.sequential_io",
+    "ada.direct_io",
+])
+
+
+def ids():
+    return ("ADA95_7.6.3",)
+
+
+def name(id):
+    return {
+        "ADA95_7.6.3": "Published Standards/Ada 95/7.6.3 Input/Output on Access Types",
+    }[id]
+
+
+def tags(id):
+    return {
+        "ADA95_7.6.3": [
+            "Language: Ada",
+            "Standard: Ada 95",
+            "Portability",
+        ],
+    }.get(id, [])
+
+
+def detailed_description(id):
+    return {
+        "ADA95_7.6.3": """
+<p><b>Guideline</b></p>
+<p>Avoid performing I/O on access types.</p>
+
+<p><b>Rationale</b></p>
+<p>The Ada Reference Manual, &sect;A.7 does not specify the effects of
+I/O on access types. When such a value is written, it is placed out of
+reach of the implementation. Thus, it is out of reach of the
+reliability-enhancing controls of strong type checking.</p>
+<p>Consider the meaning of this operation. One possible implementation
+of the values of access types is virtual addresses. If you write such a
+value, how can you expect another program to read that value and make
+any sensible use of it? The value cannot be construed to refer to any
+meaningful location within the reader's address space, nor can a reader
+infer any information about the writer's address space from the value
+read. The latter is the same problem that the writer would have trying
+to interpret or use the value if it is read back in. To wit, a garbage
+collection and/or heap compaction scheme may have moved the item
+formerly accessed by that value, leaving that value "pointing" at space
+that is now being put to indeterminable uses by the underlying
+implementation.</p>
+
+<p><b>Developer's Note</b></p>
+<p>Automated: there is no default <code>'Image</code>/<code>'Value</code> for an
+access type in Ada 95, so performing I/O on one takes one of two
+specific, detectable forms, both flagged by the access-typed entity's
+own kind rather than by name. The generic <code>Ada.Sequential_IO</code> or
+<code>Ada.Direct_IO</code> instantiated with an access type as the element
+type is flagged at the instantiation. A <code>'Write</code>, <code>'Read</code>,
+<code>'Output</code>, or <code>'Input</code> stream attribute (<code>Ada.Streams.Stream_IO</code>)
+applied directly to an access type is flagged at the attribute.</p>
+""",
+    }[id]
+
+
+def test_entity(file):
+    return file.kind().check("Ada File")
+
+
+def test_language(language):
+    return language == "Ada"
+
+
+def _next_significant(lex):
+    return lex.next(True, True) if lex else None
+
+
+def _previous_significant(lex):
+    return lex.previous(True, True) if lex else None
+
+
+def _check_generic_io_instantiations(check, file, lexer):
+    for decl_ref in file.filerefs("Declare", "Package"):
+        ent = decl_ref.ent()
+        is_io_instance = any(
+            str(inst_ref.ent().longname()).lower() in _IO_GENERIC_PACKAGES
+            for inst_ref in ent.refs("Instanceof")
+        )
+
+        if not is_io_instance:
+            continue
+
+        lex = lexer.lexeme(decl_ref.line(), decl_ref.column())
+
+        while lex and lex.text() != "(":
+            lex = _next_significant(lex)
+
+        arg_lex = _next_significant(lex) if lex else None
+        arg_ent = arg_lex.ent() if arg_lex and arg_lex.token() == "Identifier" else None
+
+        if arg_ent and arg_ent.kind().check("Access"):
+            check.violation(ent, file, decl_ref.line(), decl_ref.column(), ERR1)
+
+
+def _check_stream_attributes(check, file, lexer):
+    lex = lexer.first()
+
+    while lex:
+        if lex.text() == "'":
+            attr_lex = _next_significant(lex)
+
+            if attr_lex and attr_lex.text().lower() in ("write", "read", "output", "input"):
+                prefix_lex = _previous_significant(lex)
+                prefix_ent = prefix_lex.ent() if prefix_lex and prefix_lex.token() == "Identifier" else None
+
+                if prefix_ent and prefix_ent.kind().check("Access"):
+                    check.violation(prefix_ent, file, lex.line_begin(),
+                                    lex.column_begin(), ERR2)
+
+        lex = _next_significant(lex)
+
+
+def check(check, file):
+    lexer = file.lexer(lookup_ents=True)
+
+    _check_generic_io_instantiations(check, file, lexer)
+    _check_stream_attributes(check, file, lexer)
