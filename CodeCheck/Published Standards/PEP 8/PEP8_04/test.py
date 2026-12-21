@@ -118,3 +118,19 @@ if True:
     y_after_func = 2
     def in_if_after_func():  # UndCC_Violation - 0 blanks, scope closed
         pass
+
+
+def one_liner_a(): return 1  # UndCC_Valid - 2 blanks before group
+def one_liner_b(): return 2  # UndCC_Valid - related one-liners
+class OneLinerError(Exception): pass  # UndCC_Valid - related one-liners
+def after_one_liners():  # UndCC_Violation - not a one-liner
+    pass
+
+
+class OneLinerMethods:  # UndCC_Valid
+
+    def a(self): return 1  # UndCC_Valid
+    def b(self): return 2  # UndCC_Valid - related one-liners
+    def c(self, x: int) -> dict[str, int]: return {}  # UndCC_Valid
+    x_attr = 1
+    def d(self): return 3  # UndCC_Violation - follows an assignment

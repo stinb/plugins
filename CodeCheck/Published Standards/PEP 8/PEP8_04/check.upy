@@ -64,7 +64,9 @@ are counted before the first such decorator or comment. Definitions
 nested inside a function are not checked, since PEP 8 does not specify
 blank-line requirements for them. Definitions that are the first item
 in their enclosing scope (i.e. immediately follow the enclosing class
-header or the start of the file) are not flagged.</p>
+header or the start of the file) are not flagged. A one-line definition
+directly after another one-line definition at the same level is not flagged,
+since PEP 8 allows blank lines to be omitted between related one-liners.</p>
 ''',
     }
 
@@ -117,6 +119,9 @@ def check(check, file):
     # that continues a previous logical line (bracketed continuation,
     # multi-line string body, or backslash line-joiner).
     definitions = {}
+    one_liners = set()  # definitions whose body is on the header line
+    header_of = None
+    body_of = None
     continuation = set()
     bracket_depth = 0
     prev_line_no = 0
@@ -134,7 +139,14 @@ def check(check, file):
             continuation.add(cur_line + 1)
 
         text = lex.text()
-        if text in ('(', '[', '{'):
+        if body_of and lex.token() not in ('Whitespace', 'Comment'):
+            if lex.token() != 'Newline':
+                one_liners.add(body_of)
+            body_of = None
+        if header_of and text == ':' and bracket_depth == 0:
+            body_of = header_of
+            header_of = None
+        elif text in ('(', '[', '{'):
             bracket_depth += 1
         elif text in (')', ']', '}'):
             bracket_depth = max(0, bracket_depth - 1)
@@ -143,6 +155,7 @@ def check(check, file):
                 and bracket_depth == 0
                 and cur_line not in continuation):
             definitions[cur_line] = text
+            header_of = cur_line
 
         prev_line_no = cur_line
         lex = lex.next()
@@ -195,6 +208,12 @@ def check(check, file):
         # First item in an enclosing scope body: the predecessor sits at
         # a lower indent (it's the enclosing class header or similar).
         if _line_indent(lines[stmt_start(i) - 1]) < indent:
+            continue
+
+        # Blank lines may be omitted between related one-liners
+        prev_start = stmt_start(i)
+        if (def_line in one_liners and prev_start in one_liners
+                and _line_indent(lines[prev_start - 1]) == indent):
             continue
 
         if blank_count < required:
