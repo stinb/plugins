@@ -134,3 +134,15 @@ class OneLinerMethods:  # UndCC_Valid
     def c(self, x: int) -> dict[str, int]: return {}  # UndCC_Valid
     x_attr = 1
     def d(self): return 3  # UndCC_Violation - follows an assignment
+
+
+try:
+    import json_lib
+except ImportError:
+    json_lib = None
+
+    def json_fallback():  # UndCC_Valid - 1 blank inside a module-level block
+        pass
+with open(__file__) as source_file:
+    def read_first():  # UndCC_Valid - first item in the block
+        pass
