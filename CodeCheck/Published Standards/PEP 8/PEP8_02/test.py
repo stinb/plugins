@@ -30,3 +30,29 @@ def example():
     This line is inside a multi-line docstring.
     """
     pass  # UndCC_Valid
+
+
+# Prefixed docstrings use the docstring limit
+r"""Raw docstring xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"""  # UndCC_Valid
+r"""Raw docstring xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"""  # UndCC_Violation
+
+
+def prefixed():
+    u"""Unicode docstring xxxxxxxxxxxxxxxxxxxxxxxxx"""  # UndCC_Violation
+    pass
+
+
+# Triple-quoted strings that are not docstrings use the code limit
+data = """Assigned xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"""  # UndCC_Valid
+data = """Assigned xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"""  # UndCC_Violation
+data = """
+Interior line of an assigned string xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+"""  # UndCC_Valid
+print("""Passed xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx""")  # UndCC_Valid
+print(
+    """
+Interior line of a string passed as an argument xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+    """)  # UndCC_Valid
+pattern = """
+# A hash line inside a string is not a comment xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+"""  # UndCC_Valid

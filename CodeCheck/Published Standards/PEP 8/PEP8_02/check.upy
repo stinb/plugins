@@ -9,6 +9,8 @@ import re
 ERR1 = 'Line exceeds %1 characters (%2 characters)'
 ERR2 = 'Comment/docstring line exceeds %1 characters (%2 characters)'
 
+STMT_START = ('Newline', 'Indent', 'Dedent')
+
 
 def ids():
     return ('PEP8_02', 'PYTH_05')
@@ -64,7 +66,10 @@ lines to 79 characters (and docstrings/comments to 72).</p>
 <p>The maximum line length for code and the maximum line length for
 comments/docstrings are independently configurable. Lines that contain
 only a URL (optionally preceded by a comment marker) are excluded from
-the check, since URLs cannot be meaningfully split across lines.</p>
+the check, since URLs cannot be meaningfully split across lines. A
+docstring is a string that is a statement on its own, with or without a
+prefix such as <code>r</code>; other strings, including triple-quoted strings
+that are assigned or passed, use the code limit.</p>
 ''',
     }
 
@@ -98,18 +103,36 @@ def check(check, file):
     max_code = check.options().lookup('maxLineLength')
     max_doc = check.options().lookup('maxDocLength')
 
-    # Build a set of lines inside triple-quoted strings (docstrings)
+    # Docstrings: a string that is a statement on its own
     docstring_lines = set()
+    string_lines = set()
     lexer = file.lexer(lookup_ents=False)
     if lexer:
+        toks = []
+        depths = []
+        depth = 0
         lex = lexer.first()
         while lex:
-            if lex.token() == 'String':
-                text = lex.text()
-                if text.startswith('"""') or text.startswith("'''"):
-                    for ln in range(lex.line_begin(), lex.line_end() + 1):
-                        docstring_lines.add(ln)
+            if lex.token() not in ('Whitespace', 'Comment'):
+                toks.append(lex)
+                depths.append(depth)
+                if lex.text() in ('(', '[', '{'):
+                    depth += 1
+                elif lex.text() in (')', ']', '}'):
+                    depth = max(0, depth - 1)
             lex = lex.next()
+        for i, tok in enumerate(toks):
+            if tok.token() != 'String':
+                continue
+            if (depths[i]
+                    or (i > 0 and toks[i - 1].token() not in STMT_START)
+                    or (i + 1 < len(toks)
+                        and toks[i + 1].token() != 'Newline')):
+                string_lines.update(
+                    range(tok.line_begin() + 1, tok.line_end() + 1))
+                continue
+            docstring_lines.update(
+                range(tok.line_begin(), tok.line_end() + 1))
 
     # URL-only line pattern (with optional leading whitespace and comment marker)
     url_re = re.compile(r'^\s*#?\s*https?://\S+\s*$')
@@ -126,7 +149,8 @@ def check(check, file):
         # comment-only line (no code before the #). Lines with code and an
         # inline comment use the code limit.
         is_doc = (line_num in docstring_lines
-                  or line.lstrip().startswith('#'))
+                  or (line.lstrip().startswith('#')
+                      and line_num not in string_lines))
 
         if is_doc:
             if length > max_doc:
