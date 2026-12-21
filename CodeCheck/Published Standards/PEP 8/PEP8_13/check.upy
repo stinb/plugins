@@ -1,0 +1,168 @@
+# This script is designed to run with Understand - CodeCheck
+# Written by Jason Quinn
+# 12-8-26
+
+
+ERR1 = 'Block comment should start with "# "'
+ERR2 = 'Block comment should start with a single "#"'
+ERR3 = 'Block comment should be indented to the same level as the code it applies to'
+
+OPENERS = ('(', '[', '{')
+CLOSERS = (')', ']', '}')
+
+
+def ids():
+    return ('PEP8_13', 'PYTH_15')
+
+
+def name(id):
+    return {
+        'PEP8_13': 'Published Standards/PEP 8/Block Comments',
+        'PYTH_15': 'All Checks/Language Specific/Python/Comments/Block Comments',
+    }[id]
+
+
+def tags(id):
+    return {
+        'PEP8_13': [
+            'Language: Python',
+            'Standard: PEP 8',
+            'Comments',
+        ],
+        'PYTH_15': [
+            'Language: Python',
+            'Comments',
+        ],
+    }.get(id)
+
+
+def detailed_description(id):
+    desc = {
+        'PEP8_13': '''\
+<p><b>Block Comments</b></p>
+<p>Block comments generally apply to some (or all) code that follows
+them, and are indented to the same level as that code. Each line of a
+block comment starts with a <code>#</code> and a single space (unless it is
+indented text inside the comment).</p>
+<p>Paragraphs inside a block comment are separated by a line containing a
+single <code>#</code>.</p>
+<p>Reference: <i>https://peps.python.org/pep-0008/#block-comments</i></p>
+
+<p><b>Developer's Notes</b></p>
+<p>A block comment is a comment on a line by itself. This check flags
+three things:</p>
+<ul>
+<li>A comment that does not start with <code>#</code> and a space, such
+as <code>#comment</code>. More than one space is allowed, for indented
+text. A line holding only <code>#</code> characters, a shebang
+(<code>#!</code>) on the first line, and a <code>#:</code> comment are
+not flagged.</li>
+<li>A comment that starts with more than one <code>#</code> followed by
+text, such as <code>## comment</code>.</li>
+<li>A comment that is not indented to the same level as the next line of
+code. A comment at the end of a block, before code that is indented
+less, may also use the indentation of that block or of any block between
+the two. A comment that continues an inline comment from the line above,
+lined up under it, is not checked for indentation, and neither are
+comments inside parentheses, brackets or braces.</li>
+</ul>
+<p>How paragraphs inside a block comment are separated is not
+checked.</p>
+''',
+    }
+
+    desc['PYTH_15'] = desc['PEP8_13']
+
+    return desc[id]
+
+
+def test_entity(file):
+    return True
+
+
+def test_global():
+    return False
+
+
+def test_language(language):
+    return language == 'Python'
+
+
+def _check_prefix(check, file, tok):
+    text = tok.text()
+    if text.startswith('#!') and tok.line_begin() == 1:
+        return
+    symbol, _, rest = text.partition(' ')
+    if symbol in ('#', '#:'):
+        return
+    bad = symbol.lstrip('#')[:1]
+    if bad:
+        check.violation(None, file, tok.line_begin(), tok.column_begin(), ERR1)
+    elif rest:
+        check.violation(None, file, tok.line_begin(), tok.column_begin(), ERR2)
+
+
+def _check_indent(check, file, comments, levels, prev, nxt):
+    allowed = {nxt}
+    if prev is not None and nxt < prev:
+        allowed.update(lvl for lvl in levels if nxt <= lvl <= prev)
+    for tok in comments:
+        if tok.column_begin() not in allowed:
+            check.violation(None, file, tok.line_begin(), tok.column_begin(),
+                            ERR3)
+
+
+def check(check, file):
+    lexer = file.lexer(lookup_ents=False)
+    if not lexer:
+        return
+
+    depth = 0
+    continued = False
+    line_has_code = False
+    # Column of a comment on the previous line that a comment-only line
+    # can continue, as with an inline comment wrapped onto the next line.
+    above = None
+    here = None
+    pending = []
+    levels = []
+    prev = None
+    lex = lexer.first()
+    while lex:
+        kind = lex.token()
+        if kind == 'Newline':
+            line_has_code = False
+            above, here = here, None
+        elif kind == 'Continuation':
+            continued = True
+        elif kind == 'Comment':
+            col = lex.column_begin()
+            if line_has_code:
+                here = col
+            else:
+                _check_prefix(check, file, lex)
+                if col == above:
+                    here = col
+                elif depth == 0:
+                    pending.append(lex)
+        elif kind not in ('Whitespace', 'Indent', 'Dedent'):
+            if not line_has_code and depth == 0 and not continued:
+                col = lex.column_begin()
+                _check_indent(check, file, pending, levels, prev, col)
+                pending = []
+                while levels and levels[-1] > col:
+                    levels.pop()
+                if not levels or levels[-1] < col:
+                    levels.append(col)
+                prev = col
+            line_has_code = True
+            continued = False
+            if kind == 'Punctuation':
+                if lex.text() in OPENERS:
+                    depth += 1
+                elif lex.text() in CLOSERS and depth:
+                    depth -= 1
+        lex = lex.next()
+
+    if levels:
+        _check_indent(check, file, pending, levels, prev, levels[0])
