@@ -112,3 +112,9 @@ class ClassWithPrecedingVar:  # UndCC_Valid - 2 blanks before class
 
 def decorator_func(fn):  # UndCC_Valid - 2 blanks before (after class body)
     return fn
+
+
+if True:
+    y_after_func = 2
+    def in_if_after_func():  # UndCC_Violation - 0 blanks, scope closed
+        pass
