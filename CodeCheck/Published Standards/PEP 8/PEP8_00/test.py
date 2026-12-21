@@ -56,3 +56,16 @@ class BadClass:  # UndCC_Valid
 
 def tabbed():  # UndCC_Valid
 	print("tabs")  # UndCC_Violation
+
+
+def documented():  # UndCC_Valid
+    """Summary line.
+
+      Wrapped text with odd indentation.
+	A line indented with a tab.
+   """  # UndCC_Valid
+    text = """
+  odd
+	tabbed
+"""  # UndCC_Valid
+    return text  # UndCC_Valid
