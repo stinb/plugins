@@ -146,3 +146,38 @@ except ImportError:
 with open(__file__) as source_file:
     def read_first():  # UndCC_Valid - first item in the block
         pass
+
+
+# Top-level code after a top-level definition
+class AfterClass:  # UndCC_Valid
+    pass
+
+after_class = 1  # UndCC_Violation - 1 blank after a class
+
+
+def after_one_liner(): return 1  # UndCC_Valid
+after_one = 2  # UndCC_Violation - 0 blanks after a one-liner
+
+
+def before_comment_block():  # UndCC_Valid
+    pass
+
+# A comment attached to the code below
+after_comment = 3  # UndCC_Violation - 1 blank above the comment block
+
+
+def before_two_blanks():  # UndCC_Valid
+    pass
+
+
+# A comment attached to the code below
+after_two = 4  # UndCC_Valid - 2 blanks above the comment block
+
+
+if after_two:  # UndCC_Valid
+    def in_if_body():  # UndCC_Valid - first item in the block
+        pass
+else:  # UndCC_Valid - the def is not top-level
+    after_else = 5  # UndCC_Valid
+def after_if_else():  # UndCC_Violation - only the before-definition message
+    pass

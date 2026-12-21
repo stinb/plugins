@@ -5,6 +5,7 @@
 
 ERR1 = 'Expected 2 blank lines before top-level definition, found %1'
 ERR2 = 'Expected 1 blank line before definition, found %1'
+ERR3 = 'Expected 2 blank lines after top-level definition, found %1'
 
 
 def ids():
@@ -58,7 +59,8 @@ top-level function or class definition and a minimum of one blank line
 before every method (or class) defined directly inside a class. A
 definition indented inside a module-level block such as <code>if</code>,
 <code>try</code> or <code>with</code> needs one blank line, matching
-pycodestyle and Black. The
+pycodestyle and Black. Top-level code that follows a top-level function or
+class definition also needs two blank lines before it. The
 guidance on using extra blank lines "sparingly" is subjective and is
 not enforced; having more than the minimum is not flagged. Attached
 decorators and the block of comments immediately preceding a
@@ -92,6 +94,20 @@ def test_language(language):
 
 def _line_indent(line):
     return len(line) - len(line.lstrip())
+
+
+def _check_after(check, file, lines, line_kind, line_num):
+    # Attached comments at column 0 belong to the statement
+    i = line_num - 1
+    while (i >= 1 and line_kind[i] == 'comment'
+           and not _line_indent(lines[i - 1])):
+        i -= 1
+    blank_count = 0
+    while i >= 1 and line_kind[i] == 'blank':
+        blank_count += 1
+        i -= 1
+    if blank_count < 2:
+        check.violation(None, file, line_num, 1, ERR3, str(blank_count))
 
 
 def check(check, file):
@@ -170,6 +186,7 @@ def check(check, file):
 
     # Every statement closes the scopes indented at or beyond it
     scope_stack = []  # (indent, 'def' | 'class')
+    after_def = False
     for def_line in range(1, len(lines) + 1):
         if (line_kind[def_line] not in ('code', 'decorator')
                 or def_line in continuation):
@@ -178,6 +195,13 @@ def check(check, file):
         while scope_stack and scope_stack[-1][0] >= indent:
             scope_stack.pop()
         kw = definitions.get(def_line)
+
+        # Top-level code after a top-level definition
+        if not indent and line_kind[def_line] != 'decorator':
+            if after_def and not kw:
+                _check_after(check, file, lines, line_kind, def_line)
+            after_def = bool(kw)
+
         if not kw:
             continue
         def_col = indent + 1
