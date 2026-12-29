@@ -131,9 +131,11 @@ MAX_HEADING_LEXEMES = 200
 # written, Ada tasks and protected objects run or are entered without being
 # called, a Fortran
 # main program or block data unit is linked in rather than called, a VHDL
-# process runs concurrently, and a VHDL architecture is bound to its entity.
+# process runs concurrently, a VHDL architecture is bound to its entity, and a
+# Pascal unit or program isn't a routine.
 SKIPPED_FUNCTION_KINDS = ("lambda, unnamed, rust closure, ada task, ada protected,"
-  "fortran main, fortran block data, vhdl process, vhdl architecture")
+  "fortran main, fortran block data, vhdl process, vhdl architecture, "
+  "pascal compunit")
 
 # How much visibility outside its own file an unused entity can have and still
 # be reported.
@@ -1090,14 +1092,17 @@ def has_handles_clause(func, lexers=None):
 def is_pascal_called_implicitly(func, lexers=None):
   """
   True for a Pascal routine that's called without a recorded call: a unit's
-  Register procedure, which the IDE calls; a private method that implements
-  an interface method, or that uses a calling convention for callers outside
-  Pascal, such as a COM interface; and a method body the parser didn't attach
-  to its class, which is named with its class, as in "procedure
-  TForm1.Setup;".
+  Register procedure, which the IDE calls; a method declared in an interface,
+  which is called through the classes that implement it; a private method that
+  implements an interface method, or that uses a calling convention for
+  callers outside Pascal, such as a COM interface; and a method body the
+  parser didn't attach to its class, which is named with its class, as in
+  "procedure TForm1.Setup;".
   """
   parent = func.parent()
   if func.name() == "Register" and parent and parent.kind().check("unit"):
+    return True
+  if parent and parent.kind().check("interface"):
     return True
   if implements_interface_method(func):
     return True
