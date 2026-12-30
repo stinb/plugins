@@ -1,0 +1,238 @@
+# This script is designed to run with Understand - CodeCheck
+# Written by Jason Quinn
+# 12-30-26
+
+
+ERR1 = 'Public %1 "%2" should have a docstring'
+ERR2 = 'Non-public method "%1" should have a comment after the def line'
+ERR3 = 'Closing quotes of a multiline docstring should be on their own line'
+ERR4 = 'One-line docstring should have its closing quotes on the same line'
+
+OPENERS = ('(', '[', '{')
+CLOSERS = (')', ']', '}')
+QUOTES = ('"""', "'''")
+# Column limit for docstrings, used to decide whether a one-liner fits
+MAX_DOC_LENGTH = 72
+
+
+def ids():
+    return ('PEP8_15', 'PYTH_17')
+
+
+def name(id):
+    return {
+        'PEP8_15': 'Published Standards/PEP 8/Documentation Strings',
+        'PYTH_17': 'All Checks/Language Specific/Python/Comments/Documentation Strings',
+    }[id]
+
+
+def tags(id):
+    return {
+        'PEP8_15': [
+            'Language: Python',
+            'Standard: PEP 8',
+            'Comments',
+        ],
+        'PYTH_17': [
+            'Language: Python',
+            'Comments',
+        ],
+    }.get(id)
+
+
+def detailed_description(id):
+    desc = {
+        'PEP8_15': '''\
+<p><b>Documentation Strings</b></p>
+<p>Conventions for writing good documentation strings
+(a.k.a. "docstrings") are immortalized in PEP 257.</p>
+<p>Write docstrings for all public modules, functions, classes, and
+methods. Docstrings are not necessary for non-public methods, but
+you should have a comment that describes what the method does. This
+comment should appear after the <code>def</code> line.</p>
+<p>PEP 257 describes good docstring conventions. Note that most
+importantly, the <code>"""</code> that ends a multiline docstring should be
+on a line by itself:</p>
+<pre><code language="Python">"""Return a foobang
+
+Optional plotz says to frobnicate the bizbaz first.
+"""
+</code></pre>
+<p>For one liner docstrings, please keep the closing <code>"""</code> on
+the same line:</p>
+<pre><code language="Python">"""Return an ex-parrot."""
+</code></pre>
+<p>Reference: <i>https://peps.python.org/pep-0008/#documentation-strings</i></p>
+
+<p><b>Developer's Notes</b></p>
+<p>A name is non-public if it starts with an underscore, other than a
+<code>__dunder__</code> name. A public name inside a non-public class needs
+neither a docstring nor a comment. A comment for a non-public method may be at the end of the
+<code>def</code> line or before the first statement of the body, and a
+docstring also satisfies it. Functions and classes defined inside a function,
+non-public functions and classes, empty files, <code>@overload</code> stubs
+and property setters and deleters do not need a docstring. A one-line
+docstring split over several lines is allowed when it would not fit within
+72 columns on one line. Whether a docstring or comment describes the code
+well is not checked.</p>
+''',
+    }
+
+    desc['PYTH_17'] = desc['PEP8_15']
+
+    return desc[id]
+
+
+def test_entity(file):
+    return True
+
+
+def test_global():
+    return False
+
+
+def test_language(language):
+    return language == 'Python'
+
+
+def _statements(lexer):
+    """Return the logical lines as token lists, and the comment lines."""
+    statements = []
+    comments = set()
+    current = []
+    depth = 0
+    continued = False
+    lex = lexer.first()
+    while lex:
+        kind = lex.token()
+        if kind == 'Comment':
+            comments.add(lex.line_begin())
+        elif kind == 'Continuation':
+            continued = True
+        elif kind == 'Newline':
+            if continued:
+                continued = False
+            elif not depth and current:
+                statements.append(current)
+                current = []
+        elif kind not in ('Whitespace', 'Indent', 'Dedent'):
+            if lex.text() in OPENERS:
+                depth += 1
+            elif lex.text() in CLOSERS and depth:
+                depth -= 1
+            current.append(lex)
+        lex = lex.next()
+    if current:
+        statements.append(current)
+    return statements, comments
+
+
+def _header_end(statement):
+    depth = 0
+    for i, tok in enumerate(statement):
+        if tok.text() in OPENERS:
+            depth += 1
+        elif tok.text() in CLOSERS:
+            depth -= 1
+        elif tok.text() == ':' and not depth:
+            return i
+    return None
+
+
+def _docstring(tokens):
+    if len(tokens) == 1 and tokens[0].token() == 'String':
+        prefix = tokens[0].text().split(tokens[0].text()[-1])[0]
+        if 'b' not in prefix.lower():
+            return tokens[0]
+    return None
+
+
+def _is_public(name):
+    return not name.startswith('_') or (name.startswith('__')
+                                        and name.endswith('__'))
+
+
+def _check_quotes(check, file, tok, indent):
+    text = tok.text()
+    quote = text[-3:]
+    if quote not in QUOTES or tok.line_begin() == tok.line_end():
+        return
+    body = text[text.index(quote) + 3:-3]
+    lines = body.strip().splitlines()
+    if len(lines) == 1:
+        if indent + len(lines[0].strip()) + 6 <= MAX_DOC_LENGTH:
+            check.violation(None, file, tok.line_end(), 1, ERR4)
+            return
+    if body.split('\n')[-1].strip():
+        check.violation(None, file, tok.line_end(), 1, ERR3)
+
+
+def check(check, file):
+    lexer = file.lexer(lookup_ents=False)
+    if not lexer:
+        return
+    statements, comments = _statements(lexer)
+    if not statements:
+        return
+
+    module = file.name().rsplit('.', 1)[0]
+    doc = _docstring(statements[0])
+    if doc:
+        _check_quotes(check, file, doc, 0)
+    elif _is_public(module):
+        check.violation(None, file, 1, 1, ERR1, 'module', module)
+
+    scopes = []  # (column, is_class, is_public)
+    decorators = []
+    for i, statement in enumerate(statements):
+        first = statement[0]
+        column = first.column_begin()
+        while scopes and scopes[-1][0] >= column:
+            scopes.pop()
+        if first.text() == '@':
+            decorators.append(''.join(t.text() for t in statement[1:]))
+            continue
+        applied, decorators = decorators, []
+
+        start = 1 if first.text() == 'async' else 0
+        if (len(statement) <= start + 1
+                or statement[start].text() not in ('def', 'class')):
+            continue
+        end = _header_end(statement)
+        if end is None:
+            continue
+        is_class = statement[start].text() == 'class'
+        ident = statement[start + 1].text()
+
+        nested = any(not s[1] for s in scopes)
+        in_class = bool(scopes) and scopes[-1][1]
+        public = _is_public(ident) and all(s[2] for s in scopes)
+        scopes.append((column, is_class, _is_public(ident)))
+
+        body = statement[end + 1:]
+        first_line = statement[end].line_begin()
+        if body:
+            last_line = statement[-1].line_end()
+        elif i + 1 < len(statements):
+            body = statements[i + 1]
+            last_line = body[0].line_begin() - 1
+        else:
+            last_line = first_line
+        doc = _docstring(body)
+        if doc:
+            indent = next(t for t in body).column_begin() - 1
+            _check_quotes(check, file, doc, indent)
+            continue
+
+        if nested or any(d.endswith(('.setter', '.deleter'))
+                         or d.split('.')[-1] == 'overload' for d in applied):
+            continue
+        if public:
+            kind = 'class' if is_class else 'method' if in_class else 'function'
+            check.violation(None, file, first.line_begin(), column,
+                            ERR1, kind, ident)
+        elif in_class and not is_class and not _is_public(ident):
+            if not any(n in comments
+                       for n in range(first_line, last_line + 1)):
+                check.violation(None, file, first.line_begin(), column,
+                                ERR2, ident)
