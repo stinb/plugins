@@ -27,6 +27,12 @@ value = table[(key,)]  # UndCC_Valid
 pair = lambda a, b: (a, b)  # UndCC_Valid
 single = lambda a,: a  # UndCC_Valid - lambda parameters
 call = lambda: 0,  # UndCC_Violation
+call = (lambda x, y: x,)  # UndCC_Valid
+value = table[lambda x, y: x,]  # UndCC_Valid
+call = (lambda x, y: x, 1,)  # UndCC_Violation
+call = (lambda x, y=(1, 2): lambda a, b: a,)  # UndCC_Valid
+call = lambda x, y=(lambda a, b: a), *z: x  # UndCC_Valid
+call = {'a': lambda x, y: x,}  # UndCC_Violation
 for item, in [(1,), (2,)]:  # UndCC_Violation
     pass
 for item in (1,):  # UndCC_Valid
