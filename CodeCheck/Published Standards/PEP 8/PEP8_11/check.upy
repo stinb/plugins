@@ -9,7 +9,6 @@ ERR2 = 'Trailing comma on the same line as the closing "%1"'
 OPENERS = ('(', '[', '{')
 CLOSERS = (')', ']', '}')
 SKIP = ('Whitespace', 'Comment', 'Indent', 'Dedent')
-COMPARISONS = ('==', '!=', '<=', '>=')
 
 
 def ids():
@@ -77,10 +76,10 @@ initialize(FILES, error=True,)
 <p>This check flags two things:</p>
 <ul>
 <li>A tuple without parentheses that ends in a trailing comma, such as
-<code>FILES = 'setup.cfg',</code> or <code>return x,</code>. This
-includes a one-element tuple being assigned to, as in
-<code>x, = values</code>. A lambda parameter list is not a tuple and is
-not flagged.</li>
+<code>FILES = 'setup.cfg',</code> or <code>return x,</code>. An
+unpacking target, as in <code>x, = values</code> or
+<code>for x, in values</code>, is not flagged because it does not make a
+tuple. A lambda parameter list is not a tuple and is not flagged.</li>
 <li>A trailing comma followed by the closing parenthesis, bracket or
 brace on the same line. A one-element tuple, such as
 <code>('setup.cfg',)</code> or the subscript <code>table[key,]</code>,
@@ -129,15 +128,11 @@ def _next_code(toks, i):
     return None
 
 
-def _ends_bare_tuple(tok, lambdas, in_for):
+def _ends_bare_tuple(tok, lambdas):
     if tok is None or tok.token() in ('Newline', 'Comment'):
         return True
-    text = tok.text()
-    if tok.token() == 'Punctuation':
-        return text == ';' or (text == ':' and not lambdas)
-    if tok.token() == 'Operator':
-        return text.endswith('=') and text not in COMPARISONS
-    return in_for and tok.token() == 'Keyword' and text == 'in'
+    return tok.token() == 'Punctuation' and (
+        tok.text() == ';' or (tok.text() == ':' and not lambdas))
 
 
 def _shape(text, prev, before, prev_at_start, first):
@@ -185,7 +180,6 @@ def check(check, file):
     prev_at_start = False
     stmt_start = True
     lambdas = 0
-    in_for = False
     for i, tok in enumerate(toks):
         kind = tok.token()
         if kind in SKIP or kind == 'Continuation':
@@ -195,7 +189,6 @@ def check(check, file):
                 prev = before = None
                 stmt_start = True
                 lambdas = 0
-                in_for = False
             continue
 
         text = tok.text()
@@ -203,10 +196,6 @@ def check(check, file):
         if stmt_start:
             stmt_start = False
             first = tok
-            in_for = (kind == 'Keyword' and text == 'for')
-        elif not stack and prev is not None and prev.text() == 'async' \
-                and kind == 'Keyword' and text == 'for':
-            in_for = True
 
         if kind == 'Keyword' and text == 'lambda':
             lambdas += 1
@@ -230,7 +219,7 @@ def check(check, file):
                     # Commas between lambda parameters don't separate elements
                     if not lambdas:
                         stack[-1]['commas'] += 1
-                elif _ends_bare_tuple(_next_code(toks, i), lambdas, in_for):
+                elif _ends_bare_tuple(_next_code(toks, i), lambdas):
                     check.violation(None, file, tok.line_begin(),
                                     tok.column_begin(), ERR1)
             elif text == ':' and lambdas:
@@ -238,7 +227,6 @@ def check(check, file):
             elif text == ';' and not stack:
                 stmt_start = True
                 lambdas = 0
-                in_for = False
                 prev = before = None
                 continue
 

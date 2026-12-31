@@ -5,6 +5,10 @@ def initialize(*args, **kwargs):
     return args, kwargs
 
 
+class Holder:
+    size = 0
+
+
 # Singleton tuples
 FILES = ('setup.cfg',)  # UndCC_Valid
 FILES = 'setup.cfg',  # UndCC_Violation
@@ -17,7 +21,13 @@ FILES = ('setup.cfg', )  # UndCC_Valid - whitespace is checked by Pet Peeves
 FILES = (('setup.cfg',),)  # UndCC_Valid
 total = 0
 total += 1,  # UndCC_Violation
-first, = FILES  # UndCC_Violation
+first, = FILES  # UndCC_Valid - unpacking doesn't make a tuple
+first, \
+    = FILES  # UndCC_Valid
+Holder.size, = FILES  # UndCC_Valid
+both = first, = FILES  # UndCC_Valid
+first, = 1,  # UndCC_Violation
+[first,] = FILES  # UndCC_Violation - closing delimiter
 (first,) = FILES  # UndCC_Valid
 first, second = 1, 2  # UndCC_Valid
 key = 'a'
@@ -33,7 +43,9 @@ call = (lambda x, y: x, 1,)  # UndCC_Violation
 call = (lambda x, y=(1, 2): lambda a, b: a,)  # UndCC_Valid
 call = lambda x, y=(lambda a, b: a), *z: x  # UndCC_Valid
 call = {'a': lambda x, y: x,}  # UndCC_Violation
-for item, in [(1,), (2,)]:  # UndCC_Violation
+for item, in [(1,), (2,)]:  # UndCC_Valid
+    pass
+for item in 1,:  # UndCC_Violation
     pass
 for item in (1,):  # UndCC_Valid
     pass
@@ -54,7 +66,7 @@ def yields():
 
 
 async def awaits(arg):
-    async for item, in arg:  # UndCC_Violation
+    async for item, in arg:  # UndCC_Valid
         pass
     return await (arg,)  # UndCC_Valid
 
