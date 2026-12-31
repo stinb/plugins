@@ -15,6 +15,15 @@ i = i + 1  # UndCC_Valid
 submitted += 1  # UndCC_Valid
 i=i + 1  # UndCC_Violation
 i =i + 1  # UndCC_Violation
+i= i + 1  # UndCC_Violation
+i=  i + 1  # UndCC_Violation
+i  = i + 1  # UndCC_Valid - extra spaces are checked by Pet Peeves
+i =  i + 1  # UndCC_Valid
+i	= i + 1  # UndCC_Valid
+i = \
+    1  # UndCC_Valid
+submitted  += 1  # UndCC_Violation
+ok = a  == b  # UndCC_Violation
 submitted +=1  # UndCC_Violation
 submitted+= 1  # UndCC_Violation
 ok = a==b  # UndCC_Violation
@@ -71,6 +80,9 @@ def complex2(real, imag = 0.0):  # UndCC_Violation
 def munge7(sep: AnyStr = None): ...  # UndCC_Valid
 def munge8(input: AnyStr, sep: AnyStr = None, limit=1000): ...  # UndCC_Valid
 def munge9(input: AnyStr=None): ...  # UndCC_Violation
+def munge9a(input: AnyStr  =  None): ...  # UndCC_Valid
+def munge9b(input: AnyStr =None): ...  # UndCC_Violation
+def munge9c(input, limit  =  1): ...  # UndCC_Violation
 def munge10(input: AnyStr, limit = 1000): ...  # UndCC_Violation
 def munge11(a, /, b, *, c=1): ...  # UndCC_Valid
 def munge12(f=lambda x: x, d={1: 2}): ...  # UndCC_Valid
@@ -122,6 +134,8 @@ async def runner():
 
 
 x: int = 1  # UndCC_Valid - variable annotation
+x: int  = 1  # UndCC_Valid
+x: int=1  # UndCC_Violation
 
 
 def matcher(command):
